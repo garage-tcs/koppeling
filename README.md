@@ -12,7 +12,7 @@ A host installs the repository by commit; `dist/` is committed, so nothing is
 built at the host.
 
 ```json
-"koppeling": "git+ssh://git@github.com/gokayo43/koppeling.git#<sha>"
+"koppeling": "git+ssh://git@github.com/garage-tcs/koppeling.git#<sha>"
 ```
 
 `@modelcontextprotocol/server` and `jose` come with it. The Effect 3 the door is

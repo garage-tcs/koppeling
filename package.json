@@ -17,7 +17,7 @@
     "lint:fix": "oxlint --fix",
     "format": "oxfmt",
     "format:check": "oxfmt --check",
-    "typecheck": "tsc --noEmit",
+    "typecheck": "bun check --no-script",
     "test": "bun test",
     "knip": "knip",
     "check": "bun run format:check && bun run lint && bun run typecheck && bun run knip",
@@ -30,7 +30,7 @@
   "devDependencies": {
     "@commitlint/cli": "21.2.3",
     "@commitlint/config-conventional": "21.2.3",
-    "@gokayo43/dev-config": "github:gokayo43/dev-config#bf443953e3c8dcd80ed5f12872f942e1d6d3d046",
+    "@gokayo43/dev-config": "github:gokayo43/dev-config#2e76d6917e9ac21762047d827819aa6d9da0a8f9",
     "@modelcontextprotocol/client": "2.3.1",
     "@sinclair/typebox": "0.34.52",
     "@trpc/server": "11.19.0",
@@ -63,7 +63,7 @@
       "optional": true
     }
   },
-  "packageManager": "bun@1.4.0",
+  "packageManager": "bun@1.4.4",
   "lifecycle": "dev",
   "trustedDependencies": [
     "lefthook"
