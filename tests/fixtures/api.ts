@@ -1,5 +1,5 @@
 /**
- * An API app shaped like gokayo43/nfp-elysia's vehicle and product routes:
+ * An API app shaped like garage-tcs/nfp-elysia's vehicle and product routes:
  * their paths, query shapes and route details, with trivial handlers and
  * invented values only.
  */
