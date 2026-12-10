@@ -435,7 +435,6 @@ test("an operation under a scope is listed and described with it, and its read o
     .callTool({ name: "write", arguments: { name: "orders.cancel", input: { orderId: 1 } } })
     .then(
       () => "answered",
-      // oxlint-disable-next-line anti-slop/no-unknown-parameters -- whatever the client rejected with
       (error: unknown) => String(error),
     );
   expect(stepUp).toBe(

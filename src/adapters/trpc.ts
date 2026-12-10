@@ -152,7 +152,6 @@ interface ProcedureDefinition {
  * here and a router that does not have it fails the boot.
  */
 function procedureDefinitions(router: AnyTRPCRouter): [string, ProcedureDefinition][] {
-  // oxlint-disable-next-line eslint/no-underscore-dangle -- tRPC's own name for the router's definition
   const definition: unknown = router._def;
   if (!hasKey(definition, "procedures") || !hasKey(definition, "lazy")) {
     throw new Error("Not a tRPC v11 router: it has no _def.procedures");
@@ -170,7 +169,6 @@ function procedureDefinitions(router: AnyTRPCRouter): [string, ProcedureDefiniti
     throw new Error("The router has lazy sub-routers, whose procedures exist only once loaded");
   }
   return Object.entries(procedures).map(([path, procedure]: [string, unknown]) => {
-    // oxlint-disable-next-line eslint/no-underscore-dangle -- tRPC's own name for the procedure's definition
     const def = hasKey(procedure, "_def") ? procedure._def : undefined;
     if (!hasKey(def, "type") || !hasKey(def, "inputs") || typeof def.type !== "string") {
       throw new Error(`tRPC procedure "${path}" has no _def.type and _def.inputs`);
