@@ -11,7 +11,7 @@
       "devDependencies": {
         "@commitlint/cli": "21.2.3",
         "@commitlint/config-conventional": "21.2.3",
-        "@gokayo43/dev-config": "github:gokayo43/dev-config#33c8dbd9b09cb7eaa4ce3cba37db5d345e07f6c9",
+        "@gokayo43/dev-config": "github:gokayo43/dev-config#2e76d6917e9ac21762047d827819aa6d9da0a8f9",
         "@modelcontextprotocol/client": "2.3.1",
         "@sinclair/typebox": "0.34.52",
         "@trpc/server": "11.19.0",
@@ -116,7 +116,7 @@
 
     "@eslint/plugin-kit": ["@eslint/plugin-kit@0.7.3", "", { "dependencies": { "@eslint/core": "^1.2.1", "levn": "^0.4.1" } }, "sha512-IkO+/KEUvwbVpiURZg+P7zF74z5Jxe0UgJxVni+RtoHQ6IZieXaO02kmadomap/q+l6bc/jdPGGqTjhuZnuz1Q=="],
 
-    "@gokayo43/dev-config": ["@gokayo43/dev-config@github:gokayo43/dev-config#33c8dbd", { "peerDependencies": { "@playwright/test": ">=1.62", "@shadcn/lint": ">=0.2", "effect": ">=4.1.4 <5", "eslint-import-resolver-typescript": ">=4", "eslint-plugin-boundaries": ">=7", "fast-check": ">=4", "knip": ">=6.38", "oxfmt": ">=0.63", "oxlint": ">=1.80", "oxlint-tsgolint": ">=7" }, "optionalPeers": ["@playwright/test", "@shadcn/lint", "effect", "eslint-import-resolver-typescript", "eslint-plugin-boundaries", "fast-check", "knip", "oxfmt", "oxlint", "oxlint-tsgolint"], "hasInstallScript": true, "bin": { "capacity-ramp": "./capacity-ramp.ts", "dev-server": "./dev-server.ts", "request-timing-report": "./request-timing-report.ts" } }, "gokayo43-dev-config-33c8dbd", "sha512-7fx8ISVVvDO/q/IPr9dtmnXMa+tOIlxxJOAmRMKhM3rTX5u2KDk+4h7ltebrxXlKk/jgtWaP9CR542rxr1pOdA=="],
+    "@gokayo43/dev-config": ["@gokayo43/dev-config@github:gokayo43/dev-config#2e76d69", { "peerDependencies": { "@playwright/test": ">=1.62", "@shadcn/lint": ">=0.2", "effect": ">=4.1.4 <5", "eslint-import-resolver-typescript": ">=4", "eslint-plugin-boundaries": ">=7", "fast-check": ">=4", "knip": ">=6.38", "oxfmt": ">=0.63", "oxlint": ">=1.80", "oxlint-tsgolint": ">=7" }, "optionalPeers": ["@playwright/test", "@shadcn/lint", "effect", "eslint-import-resolver-typescript", "eslint-plugin-boundaries", "fast-check", "knip", "oxfmt", "oxlint", "oxlint-tsgolint"], "hasInstallScript": true, "bin": { "capacity-ramp": "./capacity-ramp.ts", "dev-server": "./dev-server.ts", "request-timing-report": "./request-timing-report.ts" } }, "gokayo43-dev-config-2e76d69", "sha512-MqseWFk1q3WTfeKSP2Wvd5oB87SMqRwSyV/2bhQOXdnbj0KvLTfbGN3LNXd6qwV8AW0Cu8TTj6fTf72ThTqh+Q=="],
 
     "@humanfs/core": ["@humanfs/core@0.19.2", "", { "dependencies": { "@humanfs/types": "^0.15.0" } }, "sha512-UhXNm+CFMWcbChXywFwkmhqjs3PRCmcSa/hfBgLIb7oQ5HNb1wS0icWsGtSAUNgefHeI+eBrA8I1fxmbHsGdvA=="],
 
