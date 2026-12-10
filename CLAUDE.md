@@ -6,11 +6,11 @@ Guidance for Claude Code in this repository.
 
 A library, not an app: it serves nothing on its own, listens on nothing and owns
 no data. A host program mounts it to offer its own operations over MCP to the
-signed-in office person's agent. The hosts are gokayo43/nfp-elysia (Elysia),
+signed-in office person's agent. The hosts are garage-tcs/nfp-elysia (Elysia),
 A1M4N3/wmstcs (tRPC), and later A1M4N3/Bedrijfs-Portaal, which is also the
 identity provider whose JWTs every koppeling verifies (its tRPC move is
 A1M4N3/Bedrijfs-Portaal#627). Work tracking is GitHub issues in
-`gokayo43/koppeling`.
+`garage-tcs/koppeling`.
 
 - `CONTEXT.md`: the glossary.
 - `README.md`: the consumer contract, the exported interface stated in full.

@@ -18,7 +18,7 @@ const ROOT = fileURLToPath(new URL("../", import.meta.url));
 
 /**
  * tsdown exits 0 while printing a declaration diagnostic on stdout (measured in
- * gokayo43/tcs-configurator-package on a TS2688), so its log is the gate.
+ * garage-tcs/tcs-configurator-package on a TS2688), so its log is the gate.
  */
 const hasTypeScriptDiagnostic = (log: string) => log.includes("error TS");
 
