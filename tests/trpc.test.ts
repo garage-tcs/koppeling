@@ -488,7 +488,6 @@ test("an input issue without a message, which Standard Schema forbids, fails the
 
   const thrown = await count?.run(null, { sku: "S" }, unaborted).then(
     () => "resolved",
-    // oxlint-disable-next-line anti-slop/no-unknown-parameters -- whatever the run rejected with
     (error: unknown) => String(error),
   );
   expect(thrown).toContain('tRPC procedure "count": an input issue without a message');

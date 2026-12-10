@@ -9,12 +9,12 @@ permissions:
   contents: read
 
 concurrency:
-  group: ci-${{ github.ref }}
+  group: ci-${{ github.ref }}-${{ github.event_name }}
   cancel-in-progress: true
 
 jobs:
   check:
-    uses: gokayo43/dev-config/.github/workflows/check.yml@bf443953e3c8dcd80ed5f12872f942e1d6d3d046 # v0.70.1
+    uses: gokayo43/dev-config/.github/workflows/check.yml@33c8dbd9b09cb7eaa4ce3cba37db5d345e07f6c9 # v0.81.1
     with:
       # No `build: true`, deliberately: dist/ is committed, and the suite's
       # freshness case compares it with a build of its own. A build before the
@@ -24,10 +24,19 @@ jobs:
       # The package has no runtime environment: nothing here reads a variable,
       # so there is no .env for the contract's secrets rules to be about.
       contract-exemptions: secrets
-      # The suite reaches nothing beyond loopback (its tests serve the identity
-      # provider's key set themselves). It runs unsealed because the seal needs
-      # passwordless sudo, which the fleet's self-hosted runners refuse by
-      # decision since 2026-10-19 (the server's CLAUDE.md, wall 4).
-      test-network: >-
-        the suite reaches nothing beyond loopback; the seal needs passwordless
-        sudo, which the fleet's self-hosted runners refuse by decision
+      runner: ubicloud-standard-2
+      # The suite runs sealed in a network namespace, and a fresh Ubicloud
+      # machine has neither bubblewrap nor the AppArmor profile that lets it
+      # take one.
+      setup-command: |
+        sudo -n apt-get update
+        sudo -n env DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends bubblewrap
+        sudo -n tee /etc/apparmor.d/bwrap >/dev/null <<'PROFILE'
+        abi <abi/4.0>,
+        include <tunables/global>
+        profile bwrap /usr/bin/bwrap flags=(unconfined) {
+          userns,
+          include if exists <local/bwrap>
+        }
+        PROFILE
+        sudo -n apparmor_parser -r /etc/apparmor.d/bwrap
