@@ -6,7 +6,7 @@ import { join } from "node:path";
 import { buildPackage } from "../bin/build";
 
 // dist/ is committed, because a host installs this repo by git ref and builds
-// nothing (CLAUDE.md). A source change whose build was never committed ships
+// nothing. A source change whose build was never committed ships
 // nothing, so the committed artifacts are what this compares.
 test("dist/ is exactly what a fresh build of this tree produces", async () => {
   const parent = await mkdtemp(join(tmpdir(), "koppeling-dist-"));

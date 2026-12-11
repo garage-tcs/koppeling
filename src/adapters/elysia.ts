@@ -294,7 +294,7 @@ function isStatusMap(response: unknown): response is object {
 /**
  * A schema the route names by model, read from the app's own definitions.
  * Not through `app.models`: that getter compiles a validator for every model
- * on each read (CLAUDE.md, Gotchas, has the measurement).
+ * on each read, which at a large app's boot runs for hours.
  */
 // oxlint-disable-next-line anti-slop/no-unknown-parameters -- a route's schema, in whichever language the app wrote it
 function resolved(app: AnyElysia, schema: unknown, owner: string, side: Side): Described {
