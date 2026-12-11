@@ -148,7 +148,7 @@ interface ProcedureDefinition {
 /**
  * `router._def.procedures`, the flat map from dotted path to procedure that
  * every tRPC v11 router carries. It is an internal the ecosystem relies on
- * rather than a published API (CLAUDE.md, Gotchas), so its shape is checked
+ * rather than a published API, so its shape is checked
  * here and a router that does not have it fails the boot.
  */
 function procedureDefinitions(router: AnyTRPCRouter): [string, ProcedureDefinition][] {

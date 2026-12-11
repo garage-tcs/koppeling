@@ -18352,7 +18352,7 @@ function isStatusMap(response) {
 /**
 * A schema the route names by model, read from the app's own definitions.
 * Not through `app.models`: that getter compiles a validator for every model
-* on each read (CLAUDE.md, Gotchas, has the measurement).
+* on each read, which at a large app's boot runs for hours.
 */
 function resolved(app, schema, owner, side) {
 	if (typeof schema !== "string") return describeSchema(schema, owner, side);
@@ -18610,7 +18610,7 @@ function fromTrpcRouter(router, options) {
 /**
 * `router._def.procedures`, the flat map from dotted path to procedure that
 * every tRPC v11 router carries. It is an internal the ecosystem relies on
-* rather than a published API (CLAUDE.md, Gotchas), so its shape is checked
+* rather than a published API, so its shape is checked
 * here and a router that does not have it fails the boot.
 */
 function procedureDefinitions(router) {
