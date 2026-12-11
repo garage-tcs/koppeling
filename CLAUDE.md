@@ -1,6 +1,6 @@
 # koppeling
 
-A library that host programs mount to offer their operations over MCP to the signed-in office person's agent. The live hosts are `garage-tcs/nfp-elysia` (Elysia) and `A1M4N3/wmstcs` (tRPC); `A1M4N3/Bedrijfs-Portaal` is the identity provider whose tokens every door verifies.
+A library that host programs mount to offer their operations over MCP to the signed-in office person's agent. The live hosts are `garage-tcs/nfp-elysia` (Elysia) and `garage-tcs/wmstcs` (tRPC); `garage-tcs/Bedrijfs-Portaal` is the identity provider whose tokens every door verifies.
 
 This file holds only what reading the repo cannot tell you. How something works belongs in the code, and a rule a check can hold belongs in the check.
 
