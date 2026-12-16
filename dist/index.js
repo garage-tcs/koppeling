@@ -521,7 +521,6 @@ function positionsIn(form) {
 }
 /** The file positions of a form's schema, as {@link filesOf} reads them at the form's place. */
 const formPositions = (form) => positionsIn(form).map(({ position }) => position);
-/** Whether a file sits anywhere in `schema`. */
 const holdsFile = (schema) => filesIn(schema, "input").length > 0;
 /** Where in `schema` a file sits, as `input.a.items`, for every file schema in it. */
 function filesIn(schema, at) {
@@ -664,7 +663,6 @@ function filled(files, input, arrived) {
 	for (const [key, list] of lists) fields[key] = list.toSorted((left, right) => left.index - right.index).map(({ file }) => file);
 	return placedAt(input, files.form, fields);
 }
-/** `value` with `placed` at `path`. */
 function placedAt(value, path, placed) {
 	const [key, ...rest] = path;
 	if (key === void 0) return placed;

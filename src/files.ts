@@ -41,7 +41,6 @@ export type Files =
     }
   | { readonly carries: "answers" };
 
-/** The files of an operation that takes them. */
 export type Takes = Extract<Files, { readonly carries: "takes" }>;
 
 /**
@@ -119,7 +118,6 @@ function positionsIn(form: JsonSchema): { position: FilePosition; file: JsonSche
 export const formPositions = (form: JsonSchema): FilePosition[] =>
   positionsIn(form).map(({ position }) => position);
 
-/** Whether a file sits anywhere in `schema`. */
 export const holdsFile = (schema: JsonSchema): boolean => filesIn(schema, "input").length > 0;
 
 /** Where in `schema` a file sits, as `input.a.items`, for every file schema in it. */
@@ -280,7 +278,6 @@ export function filled(
   return placedAt(input, files.form, fields);
 }
 
-/** `value` with `placed` at `path`. */
 function placedAt(value: Input | undefined, path: readonly string[], placed: Input): Input {
   const [key, ...rest] = path;
   if (key === undefined) return placed;
