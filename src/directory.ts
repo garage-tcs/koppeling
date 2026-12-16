@@ -111,14 +111,18 @@ function summaryOf(leaves: readonly string[]): string {
   return rest > 0 ? `${shown} en ${rest} meer` : shown;
 }
 
-/** The server's instructions: the host's glossary, then the outline of every area. */
+/**
+ * The server's instructions: the host's glossary, then the outline of every
+ * area, then, where any operation carries a file, how a file travels.
+ */
 export function instructionsFor(glossary: string, directory: Directory<never>): string {
   const outline = copy.outline(
     Array.from(directory.areas.values(), (area) =>
       copy.areaLine(area.name, area.operations.length, area.summary),
     ),
   );
-  return [glossary.trim(), outline].filter(Boolean).join("\n\n");
+  const carriesFiles = directory.operations.some(({ files }) => files.carries !== "none");
+  return [glossary.trim(), outline, carriesFiles ? copy.files : ""].filter(Boolean).join("\n\n");
 }
 
 /**

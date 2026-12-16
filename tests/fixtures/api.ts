@@ -5,6 +5,8 @@
  */
 import { Elysia, t } from "elysia";
 
+import { keep, scanOf, type Documents } from "./documents";
+
 export interface ApiActor {
   readonly key: string;
 }
@@ -149,3 +151,53 @@ export function apiApp(invoked: (route: string) => void = () => {}) {
 }
 
 export const credential = (actor: ApiActor) => ({ "x-api-key": actor.key });
+
+/**
+ * The API's documents routes, an app of their own beside {@link apiApp}: an
+ * upload whose body takes files, a route whose 200 response is a file, and
+ * one that answers a file it does not declare.
+ */
+export function documentsApp(store: Documents) {
+  return new Elysia({ prefix: "/api/v1/documents" })
+    .onRequest(({ request }) => {
+      store.reached.push(new URL(request.url).pathname);
+    })
+    .onBeforeHandle(({ headers, status }) =>
+      headers["x-api-key"] === API_KEY ? undefined : status(401, "Unauthorized"),
+    )
+    .post(
+      "/",
+      async ({ body, status }) => {
+        const kept = await keep(store, { ...body, photos: body.photos ?? [] });
+        return kept === "unknown order" ? status(404, { error: "Order bestaat niet" }) : kept;
+      },
+      {
+        body: t.Object({
+          orderId: t.Numeric(),
+          note: t.Optional(t.String()),
+          scan: t.File(),
+          photos: t.Optional(t.Files()),
+        }),
+        detail: { summary: "Store a packing slip's scan for an order, with photos" },
+      },
+    )
+    .get(
+      "/:id/scan",
+      ({ params, set, status }) => {
+        const scan = scanOf(store, params.id);
+        if (scan === undefined) return status(404, { error: "Document bestaat niet" });
+        set.headers["content-disposition"] =
+          `attachment; filename*=UTF-8''${encodeURIComponent(scan.name)}`;
+        return scan;
+      },
+      {
+        params: t.Object({ id: t.Numeric() }),
+        response: { 200: t.File(), 404: t.Object({ error: t.String() }) },
+        detail: { summary: "A document's scan, as a file" },
+      },
+    )
+    .get("/:id/raw", ({ params }) => scanOf(store, params.id) ?? null, {
+      params: t.Object({ id: t.Numeric() }),
+      detail: { summary: "A document's scan, undeclared" },
+    });
+}

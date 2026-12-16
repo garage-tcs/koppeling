@@ -2,14 +2,17 @@ import { Data, Duration, Effect } from "effect";
 import type { JWTPayload } from "jose";
 
 import { refusal, type Answer } from "./answer";
-import type { Kind, Operation, Outcome } from "./catalogue";
+import { bytesOf } from "./bytes";
+import type { AnsweredFile, Kind, Operation, Outcome } from "./catalogue";
 import { strayKeys } from "./closed";
 import { copy } from "./copy";
 import { neighbours, type Directory } from "./directory";
-import type { ReadOutcome, WriteOutcome } from "./door";
+import type { FilesOptions } from "./door";
 import { personOf, type Report } from "./events";
-import type { Json } from "./json";
+import { partsOf, type Input, type Part } from "./files";
+import type { Json, JsonObject } from "./json";
 import { pageKey, paged, type Pages, type Produced } from "./pages";
+import type { Seals } from "./seal";
 
 /**
  * How long one operation may take before the door gives up on it. A program
@@ -26,6 +29,13 @@ export interface Session<Actor> {
   readonly report: Report;
   /** The door's long answers, kept for their next pages. */
   readonly pages: Pages;
+  /** Where the door's host passed `files`: how the door carries them. */
+  readonly files?: FileCarriage;
+}
+
+/** How a door carries files: the host's `files`, checked at boot, and the seals made with its secret. */
+export interface FileCarriage extends Omit<FilesOptions, "secret"> {
+  readonly seals: Seals;
 }
 
 /** The refusal for a name no operation has: the names it most likely meant, or the areas. */
@@ -43,37 +53,196 @@ export function unknownOperation(directory: Directory<never>, name: string): Ans
  * decided once per kind: a write's program may have made its change; a read
  * changed nothing.
  */
-interface Stakes<Uncertain extends WriteOutcome> {
+export interface Stakes<Uncertain extends "failure" | "unknown"> {
   readonly uncertain: Uncertain;
   /** The sentence for a program that was reached and then failed. */
   readonly failedOnceReached: string;
   readonly timedOut: string;
 }
 
-const READ: Stakes<"failure"> = {
+export const READ: Stakes<"failure"> = {
   uncertain: "failure",
   failedOnceReached: copy.internalError,
   timedOut: copy.readTimedOut,
 };
 
-const WRITE: Stakes<"unknown"> = {
+export const WRITE: Stakes<"unknown"> = {
   uncertain: "unknown",
   failedOnceReached: copy.writeUncertain,
   timedOut: copy.writeTimedOut,
 };
 
-interface Settled<Settles extends WriteOutcome> {
-  readonly outcome: Settles;
-  readonly produced: Produced;
-}
+/** What one run came to: its answer, the program's refusal, or the door's own sentence. */
+export type Ran<A, Uncertain extends "failure" | "unknown"> =
+  | { readonly outcome: "value"; readonly value: A }
+  | { readonly outcome: "refusal"; readonly refusal: string; readonly details?: Json }
+  | { readonly outcome: "failure" | Uncertain; readonly sentence: string };
 
-const settled = <Settles extends WriteOutcome>(
-  outcome: Settles,
-  final: Answer,
-): Settled<Settles> => ({ outcome, produced: { final } });
+/** Who a run is for, and what it reports to. */
+export interface Runner<Actor> {
+  readonly actor: Actor;
+  readonly report: Report;
+}
 
 class NotReached extends Data.TaggedError("NotReached")<{ readonly cause: unknown }> {}
 class TimedOut extends Data.TaggedError("TimedOut") {}
+
+/** A run that reached the program and then failed: what it threw, or what it answered wrongly. */
+class FailedOnceReached extends Data.TaggedError("FailedOnceReached")<{
+  readonly cause: unknown;
+}> {}
+
+/**
+ * Runs `operation` once, as `runner`'s actor, settled as `stakes` says a run
+ * of its kind settles, and expecting its answer as JSON, or as a file of at
+ * most `fileBytes` bytes. A failure, or an answer of the other kind, which the
+ * operation did not declare, is reported and comes back as the door's own
+ * sentence, so a database's words never reach the person; a run past
+ * {@link OPERATION_TIME_LIMIT}, the file's bytes included, is given up on.
+ */
+export function runOnce<Actor, Uncertain extends "failure" | "unknown">(
+  runner: Runner<Actor>,
+  operation: Operation<Actor>,
+  input: Input | undefined,
+  stakes: Stakes<Uncertain>,
+  expects: { readonly json: true },
+): Effect.Effect<Ran<Json, Uncertain>>;
+export function runOnce<Actor, Uncertain extends "failure" | "unknown">(
+  runner: Runner<Actor>,
+  operation: Operation<Actor>,
+  input: Input | undefined,
+  stakes: Stakes<Uncertain>,
+  expects: { readonly fileBytes: number },
+): Effect.Effect<Ran<File, Uncertain>>;
+export function runOnce<Actor, Uncertain extends "failure" | "unknown">(
+  runner: Runner<Actor>,
+  operation: Operation<Actor>,
+  input: Input | undefined,
+  stakes: Stakes<Uncertain>,
+  expects: { readonly json: true } | { readonly fileBytes: number },
+): Effect.Effect<Ran<Json | File, Uncertain>> {
+  const failed = (cause: unknown, reached: boolean) =>
+    runner
+      .report({ kind: "failure", operation: operation.name, cause })
+      .pipe(
+        Effect.as<Ran<Json | File, Uncertain>>(
+          reached
+            ? { outcome: stakes.uncertain, sentence: stakes.failedOnceReached }
+            : { outcome: "failure", sentence: copy.internalError },
+        ),
+      );
+  const answered = (outcome: Outcome) => {
+    if ("refusal" in outcome) {
+      return Effect.succeed<Ran<Json | File, Uncertain>>({
+        outcome: "refusal",
+        refusal: outcome.refusal,
+        ...(outcome.details === undefined ? {} : { details: outcome.details }),
+      });
+    }
+    if ("failed" in outcome) return Effect.fail(new FailedOnceReached({ cause: outcome.failed }));
+    if ("value" in outcome) {
+      return "json" in expects
+        ? Effect.succeed<Ran<Json | File, Uncertain>>({ outcome: "value", value: outcome.value })
+        : Effect.fail(
+            new FailedOnceReached({
+              cause: new Error("declares a file as its output and answered JSON"),
+            }),
+          );
+    }
+    if ("json" in expects) {
+      return Effect.promise(() => outcome.file.bytes.cancel()).pipe(
+        Effect.zipRight(
+          Effect.fail(
+            new FailedOnceReached({
+              cause: new Error("answered a file, which it does not declare as its output"),
+            }),
+          ),
+        ),
+      );
+    }
+    return Effect.tryPromise({
+      try: (signal) => held(outcome.file, expects.fileBytes, signal),
+      catch: (cause) => new FailedOnceReached({ cause }),
+    }).pipe(Effect.map((file): Ran<Json | File, Uncertain> => ({ outcome: "value", value: file })));
+  };
+  return Effect.tryPromise({
+    try: (signal) => operation.run(runner.actor, input, signal),
+    catch: (cause) => new NotReached({ cause }),
+  }).pipe(
+    Effect.flatMap(answered),
+    Effect.timeoutFail({ duration: OPERATION_TIME_LIMIT, onTimeout: () => new TimedOut() }),
+    Effect.catchTags({
+      NotReached: ({ cause }) => failed(cause, false),
+      FailedOnceReached: ({ cause }) => failed(cause, true),
+      TimedOut: () =>
+        Effect.succeed<Ran<Json | File, Uncertain>>({
+          outcome: stakes.uncertain,
+          sentence: stakes.timedOut,
+        }),
+    }),
+  );
+}
+
+/**
+ * A file answer's bytes, read until `signal` aborts and no further than
+ * `most`: a program that answers more is a failure, since the door holds a
+ * file whole before it answers it.
+ */
+async function held(file: AnsweredFile, most: number, signal: AbortSignal): Promise<File> {
+  const bytes = await bytesOf(file.bytes, signal, most);
+  if (bytes === undefined)
+    throw new Error(`answered a file longer than files.maxBytes, ${most} bytes`);
+  return new File([bytes], file.name, { type: file.type });
+}
+
+/**
+ * What the catalogue that runs now says of a call of the named operation
+ * through the tool of `kind`: why it may not run (no such operation for the
+ * person, a scope their login awaits, another kind, keys its input does not
+ * name), or the operation and the input it runs with, an omitted input as
+ * its `omittedInput`. An MCP call and a use of a seal are both judged here.
+ */
+export type Verdict<Actor> =
+  | { readonly verdict: "unknown"; readonly sentence: string }
+  | { readonly verdict: "awaits"; readonly scopes: readonly string[] }
+  | { readonly verdict: "otherKind"; readonly kind: Kind }
+  | {
+      readonly verdict: "strays";
+      readonly operation: Operation<Actor>;
+      readonly sentence: string;
+      readonly details: Json;
+    }
+  | {
+      readonly verdict: "runs";
+      readonly operation: Operation<Actor>;
+      readonly input: Json | undefined;
+    };
+
+export function verdict<Actor>(
+  directory: Directory<Actor>,
+  kind: Kind,
+  name: string,
+  given: Json | undefined,
+): Verdict<Actor> {
+  const offered = directory.byName.get(name);
+  if (offered === undefined) {
+    return { verdict: "unknown", sentence: unknownOperation(directory, name).text };
+  }
+  const { operation, awaits } = offered;
+  if (awaits.length > 0) return { verdict: "awaits", scopes: awaits };
+  if (operation.kind !== kind) return { verdict: "otherKind", kind: operation.kind };
+  const input = given === undefined ? operation.omittedInput : given;
+  const strays = strayKeys(operation.input, input);
+  if (strays.length > 0) {
+    return {
+      verdict: "strays",
+      operation,
+      sentence: copy.strayKeys(strays),
+      details: strays.map(({ at, unknown, allowed }) => ({ at, unknown, allowed })),
+    };
+  }
+  return { verdict: "runs", operation, input };
+}
 
 /**
  * Runs the named operation once, as the session's person, through the tool
@@ -90,6 +259,9 @@ class TimedOut extends Data.TaggedError("TimedOut") {}
  *
  * A read's answer longer than a page comes in pages, `vervolg` naming the
  * next (`paged`); a write's comes whole, since a write is never run again.
+ *
+ * A call that carries a file runs nothing and reports nothing here: it is
+ * answered with where its bytes go or come from (`minted`).
  */
 export function call<Actor>(
   session: Session<Actor>,
@@ -98,77 +270,129 @@ export function call<Actor>(
   given: Json | undefined,
   vervolg?: string,
 ): Effect.Effect<Answer> {
-  const offered = session.directory.byName.get(name);
-  if (offered === undefined) return Effect.succeed(unknownOperation(session.directory, name));
-  const { operation, awaits } = offered;
-  if (awaits.length > 0) return Effect.succeed(refusal(copy.scopeAwaited(awaits)));
-  if (operation.kind !== tool) return Effect.succeed(refusal(copy.wrongTool(name, operation.kind)));
-  const input = given === undefined ? operation.omittedInput : given;
+  const judged = verdict(session.directory, tool, name, given);
+  if (judged.verdict !== "runs") return refused(session, tool, name, judged);
+  const { operation, input } = judged;
   const person = { operation: name, ...personOf(session.claims) };
-  const strays = strayKeys(operation.input, input);
-  if (strays.length) {
-    const refused = refusal(
-      copy.strayKeys(strays),
-      strays.map(({ at, unknown, allowed }) => ({ at, unknown, allowed })),
-    );
-    return session.report({ kind: tool, ...person, outcome: "failure" }).pipe(Effect.as(refused));
+  const { files } = operation;
+  if (files.carries === "answers") return minted(session, operation, input, []);
+  if (files.carries === "takes") {
+    // A write whose input names no file by its descriptor has no bytes to
+    // carry, so it runs as any write does.
+    const carried = partsOf(files, input);
+    if ("refusal" in carried) return Effect.succeed(refusal(carried.refusal));
+    if (carried.parts.length > 0) return minted(session, operation, input, carried.parts);
   }
   if (tool === "write") {
-    return settle(session, operation, input, WRITE).pipe(
+    return runOnce(session, operation, input, WRITE, JSON_ANSWER).pipe(
       Effect.tap(({ outcome }) => session.report({ kind: "write", ...person, outcome })),
-      Effect.map(({ produced }) => ("final" in produced ? produced.final : produced.fitting)),
+      Effect.map((ran) => {
+        const produced = producedOf(ran);
+        return "final" in produced ? produced.final : produced.fitting;
+      }),
     );
   }
   return paged(
     session.pages,
     pageKey(String(session.claims.sub), "read", name, input),
     vervolg,
-    settle(session, operation, input, READ).pipe(
+    runOnce(session, operation, input, READ, JSON_ANSWER).pipe(
       Effect.tap(({ outcome }) => session.report({ kind: "read", ...person, outcome })),
-      Effect.map(({ produced }) => produced),
+      Effect.map(producedOf),
     ),
   );
 }
 
-/** One run of `operation`, settled as `stakes` says a run of its kind settles. */
-function settle<Actor, Uncertain extends WriteOutcome>(
+const JSON_ANSWER = { json: true } as const;
+
+/** A call the verdict refuses, answered as a tool error; one with stray keys reports a failure of its kind. */
+function refused<Actor>(
+  session: Session<Actor>,
+  tool: Kind,
+  name: string,
+  judged: Exclude<Verdict<Actor>, { readonly verdict: "runs" }>,
+): Effect.Effect<Answer> {
+  switch (judged.verdict) {
+    case "unknown":
+      return Effect.succeed(refusal(judged.sentence));
+    case "awaits":
+      return Effect.succeed(refusal(copy.scopeAwaited(judged.scopes)));
+    case "otherKind":
+      return Effect.succeed(refusal(copy.wrongTool(name, judged.kind)));
+    case "strays":
+      return session
+        .report({ kind: tool, operation: name, ...personOf(session.claims), outcome: "failure" })
+        .pipe(Effect.as(refusal(judged.sentence, judged.details)));
+  }
+}
+
+/** What a run gives the tools to answer: its value whole or in pages, or a final refusal. */
+function producedOf(ran: Ran<Json, "failure" | "unknown">): Produced {
+  if (ran.outcome === "value") {
+    const whole = JSON.stringify(ran.value);
+    return { whole, fitting: { text: whole, structured: { result: ran.value } } };
+  }
+  if (ran.outcome === "refusal") return { final: refusal(ran.refusal, ran.details) };
+  return { final: refusal(ran.sentence) };
+}
+
+const answered = (structured: JsonObject): Answer => ({
+  text: JSON.stringify(structured),
+  structured,
+});
+
+/**
+ * A call that carries a file, answered without running it: a write with the
+ * upload place its bytes go to, once their sizes together fit the door's
+ * bound; a read with the link its file comes from. The call is sealed into
+ * the place's or link's URL, whole, so a call too long for a URL is refused.
+ */
+function minted<Actor>(
   session: Session<Actor>,
   operation: Operation<Actor>,
   input: Json | undefined,
-  stakes: Stakes<Uncertain>,
-): Effect.Effect<Settled<Uncertain | ReadOutcome>> {
-  const failed = (cause: unknown, reached: boolean) =>
-    session
-      .report({ kind: "failure", operation: operation.name, cause })
-      .pipe(
-        Effect.as(
-          reached
-            ? settled(stakes.uncertain, refusal(stakes.failedOnceReached))
-            : settled("failure", refusal(copy.internalError)),
-        ),
-      );
-  return Effect.tryPromise({
-    try: (signal) => operation.run(session.actor, input, signal),
-    catch: (cause) => new NotReached({ cause }),
-  }).pipe(
-    Effect.timeoutFail({ duration: OPERATION_TIME_LIMIT, onTimeout: () => new TimedOut() }),
-    Effect.flatMap((outcome: Outcome): Effect.Effect<Settled<Uncertain | ReadOutcome>> => {
-      if ("value" in outcome) {
-        const value = outcome.value;
-        const whole = JSON.stringify(value);
-        return Effect.succeed({
-          outcome: "value" as const,
-          produced: { whole, fitting: { text: whole, structured: { result: value } } },
-        });
-      }
-      if ("refusal" in outcome) {
-        return Effect.succeed(settled("refusal", refusal(outcome.refusal, outcome.details)));
-      }
-      return failed(outcome.failed, true);
-    }),
-    Effect.catchTags({
-      NotReached: ({ cause }) => failed(cause, false),
-      TimedOut: () => Effect.succeed(settled(stakes.uncertain, refusal(stakes.timedOut))),
+  parts: readonly Part[],
+): Effect.Effect<Answer> {
+  const { files } = session;
+  if (files === undefined) {
+    return Effect.dieMessage(
+      `Operation "${operation.name}" carries a file, and the door's host passed no files`,
+    );
+  }
+  const total = parts.reduce((sum, { size }) => sum + size, 0);
+  if (total > files.maxBytes) {
+    return Effect.succeed(refusal(copy.filesTooLarge(total, files.maxBytes)));
+  }
+  const sealing = {
+    operation: operation.name,
+    kind: operation.kind,
+    input,
+    claims: session.claims,
+  };
+  return files.seals.link(sealing).pipe(
+    Effect.map((link) => {
+      if (link === undefined) return refusal(copy.fileCallTooLong);
+      const expires = link.expires.toISOString();
+      const host = new URL(link.url).host;
+      return operation.kind === "write"
+        ? answered({
+            upload: {
+              url: link.url,
+              method: "POST",
+              expires,
+              parts: parts.map(({ part, name, size, sha256 }) => ({
+                part,
+                name,
+                size,
+                sha256,
+              })),
+            },
+            message: copy.uploadPlace(host, expires),
+          })
+        : answered({
+            download: { url: link.url, method: "GET", expires },
+            message: copy.downloadLink(host, expires),
+          });
     }),
   );
 }

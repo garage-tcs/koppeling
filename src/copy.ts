@@ -134,4 +134,57 @@ export const copy = {
   keysUnreachable: "De inlog kan nu niet worden gecontroleerd. Probeer het later opnieuw.",
   personUnreachable:
     "De inlog is gecontroleerd, maar wie je bent kan nu niet worden opgezocht. Probeer het later opnieuw.",
+  files:
+    "Bestanden. Een invoerveld dat een bestand is, vul je met { name, size, sha256, type }: de bestandsnaam, het aantal bytes, de sha256 van de bytes in kleine hexadecimale letters, en het mediatype als je het weet. Een write met bestanden voert dan nog niets uit en antwoordt een uploadplek: stuur de bytes daarheen. Een read waarvan de uitvoer een bestand is, antwoordt een downloadlink: haal de bytes daar op. Bytes gaan nooit in een vraag aan deze koppeling mee.",
+  descriptor:
+    "Een bestand: geef name, size (bytes), sha256 (kleine hexadecimale letters) en, als je het weet, type. De bytes stuur je daarna naar de uploadplek die write antwoordt.",
+  descriptorFields: {
+    whole: "het moet een object zijn met name, size, sha256 en eventueel type",
+    name: "name moet een niet-lege tekst zijn",
+    size: "size moet een geheel getal van 0 of meer zijn",
+    sha256: "sha256 moet 64 hexadecimale tekens in kleine letters zijn",
+    type: "type moet een tekst zijn",
+  },
+  badDescriptor: (part: string, problem: string) =>
+    `Het bestand bij "${part}" klopt niet: ${problem}. Er is niets uitgevoerd.`,
+  notADescriptorList: (position: string) =>
+    `"${position}" moet een lijst van bestanden zijn, elk met name, size, sha256 en eventueel type. Er is niets uitgevoerd.`,
+  filesTooLarge: (total: number, most: number) =>
+    `De bestanden zijn samen ${total} bytes; deze koppeling neemt per write hooguit ${most} bytes aan. Er is niets uitgevoerd.`,
+  fileCallTooLong:
+    "De invoer naast de bestanden is te lang voor een vraag met bestanden. Maak die invoer korter; er is niets uitgevoerd.",
+  uploadPlace: (host: string, expires: string) =>
+    `Er is nog niets gewijzigd. Stuur de bestanden vóór ${expires} met één POST van multipart/form-data naar url, één deel per bestand met de naam uit parts; pas dan wordt de write uitgevoerd, één keer, en het antwoord daarop is de uitkomst. Kun je zelf geen webverzoek doen, laat de persoon dan ${host} toestaan in de instellingen van de agent, of het in het scherm van het programma doen.`,
+  downloadLink: (host: string, expires: string) =>
+    `Haal het bestand vóór ${expires} op met een GET van url; elke GET voert de read opnieuw uit. Kun je zelf geen webverzoek doen, laat de persoon dan ${host} toestaan in de instellingen van de agent, of het bestand in het scherm van het programma openen.`,
+  sealInvalid: "Deze link is ongeldig. Vraag met read of write een nieuwe aan.",
+  sealExpired: "Deze link is verlopen. Vraag met read of write een nieuwe aan.",
+  wrongMethod: (method: "GET" | "POST") => `Deze link neemt alleen een ${method} aan.`,
+  notMultipart:
+    "Stuur de bestanden als multipart/form-data, één deel per bestand. Er is niets uitgevoerd; de uploadplek kan nog worden gebruikt.",
+  lengthRequired:
+    "Het verzoek mist een Content-Length. Er is niets uitgevoerd; de uploadplek kan nog worden gebruikt.",
+  uploadTooLarge: (bound: number) =>
+    `Het verzoek is groter dan de ${bound} bytes die deze bestanden met hun delen innemen. Er is niets uitgevoerd; de uploadplek kan nog worden gebruikt.`,
+  alreadyUsed:
+    "Deze uploadplek is al gebruikt; of de write toen is uitgevoerd, is van hier niet te zien. Controleer dat met een read voordat je met write een nieuwe uploadplek vraagt.",
+  uploadSpent:
+    "Er is niets uitgevoerd en deze uploadplek is gebruikt: vraag met write een nieuwe aan.",
+  receiveTimedOut: "De bestanden kwamen niet binnen de tijd binnen.",
+  bodyNotLength: "Het verzoek is niet precies zo lang als zijn Content-Length.",
+  uploadUnreadable: "Het verzoek kon niet helemaal worden gelezen.",
+  claimUnreachable:
+    "De uploadplek kan nu niet worden vastgelegd; er is niets uitgevoerd. Probeer het later opnieuw.",
+  operationChanged:
+    "Deze operatie is veranderd sinds de link werd gemaakt; er is niets uitgevoerd. Lees haar opnieuw met describe en vraag met read of write een nieuwe link aan.",
+  bodyUnparsable: "Het verzoek is geen leesbare multipart/form-data.",
+  partsMismatch: (expected: readonly string[], problems: readonly string[]) =>
+    `De delen kloppen niet met de uploadplek: ${problems.join("; ")}. Verwacht is precies één deel per bestand: ${quoted(expected)}, elk met de bytes waarvan size en sha256 bij write zijn opgegeven.`,
+  partUnknown: (part: string) => `"${part}" hoort er niet bij`,
+  partMissing: (part: string) => `"${part}" ontbreekt`,
+  partTwice: (part: string) => `"${part}" kwam meer dan eens`,
+  partNotFile: (part: string) => `"${part}" kwam zonder bestandsnaam, dus niet als bestand`,
+  partSize: (part: string, size: number, sealed: number) =>
+    `"${part}" is ${size} bytes in plaats van ${sealed}`,
+  partSha: (part: string) => `"${part}" heeft een andere sha256 dan opgegeven`,
 } as const;

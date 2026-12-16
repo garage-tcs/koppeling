@@ -10,23 +10,62 @@ interface JsonObject {
 /** A JSON Schema, which is itself a JSON object. */
 type JsonSchema = JsonObject;
 //#endregion
+//#region src/files.d.ts
+/**
+ * What an operation runs with: its JSON input, with a `File` at each file
+ * position once the bytes arrived.
+ */
+type Input = Json | File | readonly Input[] | {
+  readonly [key: string]: Input;
+};
+/**
+ * A file position: a key of an operation's form holding one file, or
+ * (`many`) a list of them.
+ */
+interface FilePosition {
+  readonly key: string;
+  readonly many: boolean;
+}
+/**
+ * What one operation does with files: nothing, take them at its positions, or
+ * answer one as its whole output, never both.
+ */
+type Files = {
+  readonly carries: "none";
+} | {
+  readonly carries: "takes";
+  /** Where its form sits in its input: the input itself (`[]`), or a key of it (`["body"]`). */
+  readonly form: readonly string[];
+  readonly positions: readonly [FilePosition, ...FilePosition[]];
+} | {
+  readonly carries: "answers";
+};
+//#endregion
 //#region src/catalogue.d.ts
 /** `read` changes nothing; `write` changes data, so the person is asked first. */
 type Kind = "read" | "write";
 /**
- * What a program answered: its value, its own refusal sentence with whatever
- * structured details it gave (a list of the values it accepts), or a failure
- * after the program was reached, when whatever it was asked to change may have
- * changed.
+ * What a program answered: its value, the file it answered, its own refusal
+ * sentence with whatever structured details it gave (a list of the values it
+ * accepts), or a failure after the program was reached, when whatever it was
+ * asked to change may have changed.
  */
 type Outcome = {
   readonly value: Json;
+} | {
+  readonly file: AnsweredFile;
 } | {
   readonly refusal: string;
   readonly details?: Json;
 } | {
   readonly failed: unknown;
 };
+/** A file a program answered: its name, its media type, and its bytes as they come. */
+interface AnsweredFile {
+  readonly name: string;
+  readonly type: string;
+  readonly bytes: ReadableStream<Uint8Array>;
+}
 /** One callable thing a program declares, as the door offers it. */
 interface Operation<Actor> {
   readonly name: string;
@@ -53,12 +92,14 @@ interface Operation<Actor> {
    */
   readonly omittedInput: Json | undefined;
   readonly output: JsonSchema | undefined;
+  /** Whether it takes files, and at which positions, or answers one. */
+  readonly files: Files;
   /**
    * Runs the operation once, as `actor`, through the program's own code path,
    * giving up when `signal` aborts. A throw is a failure before the program
    * was reached, so nothing changed.
    */
-  readonly run: (actor: Actor, input: Json | undefined, signal: AbortSignal) => Promise<Outcome>;
+  readonly run: (actor: Actor, input: Input | undefined, signal: AbortSignal) => Promise<Outcome>;
 }
 /**
  * What a program may say to the door about one operation, as a tRPC
@@ -131,6 +172,10 @@ interface TrpcOptions<Router extends AnyTRPCRouter, Actor> {
  * destroys nor repeats anything, unless `meta.koppeling` says otherwise.
  * Subscriptions and the procedures the program withholds from the door
  * (`meta.koppeling: false`) are skipped and named in the boot report.
+ *
+ * A mutation that takes files has `formInput(schema)` as its one input, so
+ * its screen and the door send it the same form: the door builds that form
+ * with `toFormData`. A file it answers is a `File`.
  */
 export declare function fromTrpcRouter<Router extends AnyTRPCRouter, Actor>(router: Router, options: TrpcOptions<Router, Actor>): Catalogue<Actor>;
 //#endregion
@@ -227,6 +272,22 @@ type ActorDecision<Actor> = {
 } | {
   readonly signIn: string;
 };
+/** What the host passes to let its door carry files. */
+interface FilesOptions {
+  /** Where the host mounts `door.file`: each upload place and download link is this URL, a `/`, and a seal. */
+  readonly url: string;
+  /** The secret every seal's key is derived from: at least 32 bytes, shared by every serving slot. */
+  readonly secret: string;
+  /** The most bytes the host holds in memory for one call: one upload's files together, or one file answered. */
+  readonly maxBytes: number;
+  /**
+   * Claims an upload place's id, once: `true` the first time an id is seen,
+   * `false` ever after, on whichever instance; `expires` is when the id may
+   * be forgotten. A host backs it with its own database, such as an insert a
+   * unique key refuses the second time.
+   */
+  readonly claim: (id: string, expires: Date) => boolean | Promise<boolean>;
+}
 interface KoppelingOptions<Actor> {
   readonly catalogue: Catalogue<Actor>;
   /** The program's own words, which the server's instructions open with. */
@@ -240,6 +301,11 @@ interface KoppelingOptions<Actor> {
   readonly actorFor: (claims: JWTPayload) => ActorDecision<Actor> | Promise<ActorDecision<Actor>>;
   /** The host's logger for every read, every write and every failure; Effect's own logger when absent. */
   readonly log?: (event: KoppelingEvent) => void;
+  /**
+   * Where and how the door carries files, which an operation that takes or
+   * answers one needs: without it such an operation fails the boot.
+   */
+  readonly files?: FilesOptions;
 }
 interface BootReport {
   /** How many operations each area offers. */
@@ -252,6 +318,11 @@ interface BootReport {
 interface Koppeling {
   /** Answers one MCP request at the door's URL: a POST, and 405 for any other method. */
   readonly handle: (request: Request) => Promise<Response>;
+  /**
+   * Answers a use of an upload place (a POST) or a download link (a GET), at
+   * `<files.url>/<seal>`; 404 for a door without `files`, which makes neither.
+   */
+  readonly file: (request: Request) => Promise<Response>;
   /** Answers the protected resource metadata document, at the URL a 401 names. */
   readonly metadata: (request: Request) => Response;
   readonly report: BootReport;
@@ -275,4 +346,4 @@ interface GlossaryOptions {
  */
 export declare function glossaryFrom(markdown: string, options: GlossaryOptions): string;
 //#endregion
-export type { ActorDecision, Admission, BootReport, Catalogue, ElysiaOptions, GlossaryOptions, Identity, Json, JsonObject, JsonSchema, Kind, Koppeling, KoppelingEvent, KoppelingMeta, KoppelingOptions, Note, Operation, Outcome, ReadOutcome, TrpcOptions, WriteOutcome };
+export type { ActorDecision, Admission, AnsweredFile, BootReport, Catalogue, ElysiaOptions, FilePosition, Files, FilesOptions, GlossaryOptions, Identity, Input, Json, JsonObject, JsonSchema, Kind, Koppeling, KoppelingEvent, KoppelingMeta, KoppelingOptions, Note, Operation, Outcome, ReadOutcome, TrpcOptions, WriteOutcome };

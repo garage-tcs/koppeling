@@ -11,6 +11,8 @@ import {
   type Outcome,
 } from "../catalogue";
 import { derivedLine, fieldNames } from "../derived";
+import { holdsFile, isRecord, type Input } from "../files";
+import { isFormInput, toFormData } from "../form";
 import { boundedJson, isJsonObject, toJson, type Json, type JsonObject } from "../json";
 import { acceptsOmitted, allOf, describeSchema, takesObject, type Described } from "../schema";
 
@@ -37,6 +39,10 @@ function kindOf(type: string): Kind | undefined {
  * destroys nor repeats anything, unless `meta.koppeling` says otherwise.
  * Subscriptions and the procedures the program withholds from the door
  * (`meta.koppeling: false`) are skipped and named in the boot report.
+ *
+ * A mutation that takes files has `formInput(schema)` as its one input, so
+ * its screen and the door send it the same form: the door builds that form
+ * with `toFormData`. A file it answers is a `File`.
  */
 export function fromTrpcRouter<Router extends AnyTRPCRouter, Actor>(
   router: Router,
@@ -51,9 +57,10 @@ export function fromTrpcRouter<Router extends AnyTRPCRouter, Actor>(
     actor: Actor,
     path: string,
     parsers: readonly unknown[],
-    input: Json | undefined,
+    given: Input | undefined,
     signal: AbortSignal,
   ): Promise<Outcome> => {
+    const input = isFormInput(parsers[0]) && isRecord(given) ? toFormData(given) : given;
     const issues = await inputIssues(parsers, input);
     const [first] = issues;
     if (first !== undefined) {
@@ -80,6 +87,14 @@ export function fromTrpcRouter<Router extends AnyTRPCRouter, Actor>(
     try {
       // oxlint-disable-next-line typescript/no-unsafe-call -- the procedure the walk reached
       const answer: unknown = await target(input);
+      if (answer instanceof File) {
+        return { file: { name: answer.name, type: answer.type, bytes: answer.stream() } };
+      }
+      if (answer instanceof Blob) {
+        return {
+          failed: new Error("answered a Blob, which carries no file name; a file answer is a File"),
+        };
+      }
       return { value: toJson(answer) };
     } catch (error) {
       if (!isRefusal(error)) return { failed: error };
@@ -105,6 +120,8 @@ export function fromTrpcRouter<Router extends AnyTRPCRouter, Actor>(
     }
     const described =
       allOf(definition.inputs.map((parser) => describeSchema(parser, owner, "input"))) ?? NO_INPUT;
+    if (kind === "write" && "schema" in described)
+      formOnly(owner, definition.inputs, described.schema);
     const omittable =
       definition.inputs.length === 0 || definition.inputs.every((parser) => acceptsOmitted(parser));
     const write = kind === "write";
@@ -134,6 +151,14 @@ export function fromTrpcRouter<Router extends AnyTRPCRouter, Actor>(
     });
   }
   return catalogue(declared, skipped);
+}
+
+/** A mutation that takes a file is sent the one form its screen sends: its input is `formInput(schema)` alone. */
+function formOnly(owner: string, inputs: readonly unknown[], schema: JsonObject): void {
+  if (!holdsFile(schema) || (inputs.length === 1 && isFormInput(inputs[0]))) return;
+  throw new Error(
+    `${owner} takes a file, so its input is formInput(schema) from koppeling/form, alone: the one form its screen and the door both send`,
+  );
 }
 
 interface ProcedureDefinition {
@@ -224,7 +249,7 @@ function isRefusal(error: unknown): error is Error {
  */
 async function inputIssues(
   parsers: readonly unknown[],
-  input: Json | undefined,
+  input: Input | FormData | undefined,
 ): Promise<JsonObject[]> {
   const issues: JsonObject[] = [];
   for (const parser of parsers) {

@@ -6,6 +6,9 @@ import { initTRPC, TRPCError } from "@trpc/server";
 import { Schema } from "effect";
 import { z } from "zod";
 
+import { formInput } from "../../src/form";
+import { keep, scanOf, type Documents } from "./documents";
+
 export interface WarehouseActor {
   readonly id: number;
   readonly name: string;
@@ -366,3 +369,63 @@ export const glossary = [
   "- plank (shelf): een vaste plek in het magazijn, met een code als A3.",
   "- sku: de code van een product.",
 ].join("\n");
+
+/** A file, as an Effect schema carries it: checked to be a `File`, written as JSON Schema's binary string. */
+const FileField = Schema.instanceOf(File).annotations({
+  jsonSchema: { type: "string", format: "binary" },
+});
+
+/**
+ * The warehouse's documents area, a router of its own beside
+ * {@link warehouseRouter}: an upload that takes files through the one form,
+ * a read that answers a file it declares, and one that answers a file it
+ * does not declare.
+ */
+export function documentsRouter(store: Documents) {
+  const procedure = t.procedure.use(({ path, next }) => {
+    store.reached.push(path);
+    return next();
+  });
+  const documents = t.router({
+    upload: procedure
+      .meta({
+        description:
+          "Legt de scan van een pakbon vast bij een order, met foto's ernaast.\nGevolg: de order heeft een document.",
+      })
+      .input(
+        formInput(
+          Schema.standardSchemaV1(
+            Schema.Struct({
+              orderId: Schema.Int,
+              note: Schema.optional(Schema.String),
+              scan: FileField,
+              photos: Schema.optional(Schema.Array(FileField)),
+            }),
+          ),
+        ),
+      )
+      .mutation(async ({ input: upload }) => {
+        const kept = await keep(store, { ...upload, photos: upload.photos ?? [] });
+        if (kept === "unknown order") {
+          throw new TRPCError({ code: "NOT_FOUND", message: "Order bestaat niet" });
+        }
+        return kept;
+      }),
+    scan: procedure
+      .meta({ description: "De scan van een document, als bestand." })
+      .input(input(Schema.Struct({ documentId: Schema.Int })))
+      .output(Schema.standardSchemaV1(FileField))
+      .query(({ input: { documentId } }) => {
+        const scan = scanOf(store, documentId);
+        if (scan === undefined) {
+          throw new TRPCError({ code: "NOT_FOUND", message: "Document bestaat niet" });
+        }
+        return scan;
+      }),
+    raw: procedure
+      .meta({ description: "De scan van een document, zonder dat de uitvoer een bestand heet." })
+      .input(input(Schema.Struct({ documentId: Schema.Int })))
+      .query(({ input: { documentId } }) => scanOf(store, documentId) ?? null),
+  });
+  return t.router({ documents });
+}

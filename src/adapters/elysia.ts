@@ -1,5 +1,6 @@
 import type { AnyElysia } from "elysia";
 
+import { bytesOf } from "../bytes";
 import {
   catalogue,
   firstSegment,
@@ -12,15 +13,17 @@ import {
 } from "../catalogue";
 import { copy } from "../copy";
 import { derivedLine, fieldNames, type Action } from "../derived";
+import { filenameOf } from "../disposition";
+import { formPositions, isFileSchema, isList, isRecord, type Input } from "../files";
+import { isJsonArray, isJsonObject, toJson, type Json, type JsonSchema } from "../json";
 import {
-  isJsonArray,
-  isJsonObject,
-  toJson,
-  type Json,
-  type JsonObject,
-  type JsonSchema,
-} from "../json";
-import { allOf, describeSchema, TYPEBOX_KIND, type Described, type Side } from "../schema";
+  allOf,
+  describeSchema,
+  properties,
+  TYPEBOX_KIND,
+  type Described,
+  type Side,
+} from "../schema";
 
 declare module "elysia" {
   interface DocumentDecoration {
@@ -96,6 +99,10 @@ export function fromElysia<Actor>(app: AnyElysia, options: ElysiaOptions<Actor>)
     const schemas = new Map(PARTS.map((part) => [part, partSchema(app, hooks, part, owner)]));
     schemas.set("params", schemas.get("params") ?? pathParameters(segments));
     const own = ownStore(app, route.method, route.path, owner);
+    const body = schemas.get("body");
+    const output = responseSchema(app, hooks, owner);
+    const form = body !== undefined && "schema" in body && takesForm(owner, body.schema);
+    const answersFile = output !== undefined && "schema" in output && isFileSchema(output.schema);
     declared.push({
       name,
       area: options.area?.(named) ?? firstSegment(name),
@@ -104,17 +111,25 @@ export function fromElysia<Actor>(app: AnyElysia, options: ElysiaOptions<Actor>)
       ...hints(method, meta),
       input: inputSchema(schemas, carriesBody(method)),
       omittedInput: {},
-      output: responseSchema(app, hooks, owner),
+      output,
       run: (actor, input, signal) =>
         request(
           app,
-          { app, method, path: route.path, own, headers: options.credential(actor) },
+          {
+            app,
+            method,
+            path: route.path,
+            own,
+            headers: options.credential(actor),
+            form,
+            answersFile,
+          },
           input,
           signal,
         ),
     });
   }
-  return catalogue(declared, skipped);
+  return catalogue(declared, skipped, ["body"]);
 }
 
 /**
@@ -325,6 +340,9 @@ interface Target {
   /** The route's own store in Elysia's router; undefined for a route without parameters. */
   readonly own: Reached;
   readonly headers: { readonly [header: string]: string };
+  /** Whether its body takes a file, and so goes as a form. */
+  readonly form: boolean;
+  readonly answersFile: boolean;
 }
 
 /** What a path reaches in the app: a static route's index, or a parameterised route's store. */
@@ -398,30 +416,57 @@ function ownStore(app: AnyElysia, method: string, path: string, owner: string): 
 async function request(
   app: AnyElysia,
   target: Target,
-  input: Json | undefined,
+  input: Input | undefined,
   signal: AbortSignal,
 ): Promise<Outcome> {
-  if (!isJsonObject(input)) return { refusal: copy.inputNotObject };
+  if (!isRecord(input)) return { refusal: copy.inputNotObject };
   const url = urlOf(target, input["params"], input["query"]);
   if ("refusal" in url) return url;
   const headers = new Headers(target.headers);
   const body = input["body"];
-  const sendsBody = body !== undefined && carriesBody(target.method);
-  if (sendsBody) headers.set("content-type", "application/json");
+  const sent =
+    body === undefined || !carriesBody(target.method)
+      ? undefined
+      : target.form && isRecord(body)
+        ? formOf(body)
+        : JSON.stringify(body);
+  if (typeof sent === "string") headers.set("content-type", "application/json");
   const response = await app.handle(
     new Request(url.href, {
       method: target.method,
       headers,
       signal,
-      ...(sendsBody ? { body: JSON.stringify(body) } : {}),
+      ...(sent === undefined ? {} : { body: sent }),
     }),
   );
-  // From here the program has been reached. A 5xx is the program failing, and
-  // its body can carry a stack or a database's words, so it is a failure the
-  // door answers with its own sentence; so is an answer that cannot be read.
-  // A 4xx is the program's refusal and goes back as it is.
+  return outcomeOf(response, target, signal);
+}
+
+/**
+ * What a route's response says. The program has been reached by now. A 5xx is
+ * the program failing, and its body can carry a stack or a database's words,
+ * so it is a failure the door answers with its own sentence; so is an answer
+ * that cannot be read. A 4xx is the program's refusal and goes back as it is.
+ */
+async function outcomeOf(
+  response: Response,
+  target: Target,
+  signal: AbortSignal,
+): Promise<Outcome> {
   try {
-    const text = await bodyOf(response, signal);
+    // Elysia answers every File and Blob a route returns through its
+    // handleFile, the one place that writes `accept-ranges: bytes` (1.4.30).
+    if (response.ok && (target.answersFile || response.headers.get("accept-ranges") === "bytes")) {
+      return {
+        file: {
+          name: filenameOf(response.headers.get("content-disposition")),
+          type: response.headers.get("content-type") ?? "",
+          bytes: response.body ?? new Blob([]).stream(),
+        },
+      };
+    }
+    const text =
+      response.body === null ? "" : new TextDecoder().decode(await bytesOf(response.body, signal));
     if (response.status >= 500) return { failed: new Error(`HTTP ${response.status}: ${text}`) };
     const json = response.headers.get("content-type")?.includes("json") === true;
     if (!response.ok) {
@@ -448,34 +493,12 @@ function parsedOrNothing(text: string): Json | undefined {
   }
 }
 
-/** A response's body, read until `signal` aborts, which cancels a stream that never ends. */
-async function bodyOf(response: Response, signal: AbortSignal): Promise<string> {
-  const reader = response.body?.getReader();
-  if (reader === undefined) return "";
-  const cancel = () => void reader.cancel();
-  signal.addEventListener("abort", cancel, { once: true });
-  const decoder = new TextDecoder();
-  let text = "";
-  try {
-    for (let chunk = await reader.read(); !chunk.done; chunk = await reader.read()) {
-      // Bun hands a stream's chunks on as they were enqueued, a string included.
-      const part: unknown = chunk.value;
-      if (typeof part === "string") text += part;
-      else if (part instanceof Uint8Array) text += decoder.decode(part, { stream: true });
-      else throw new TypeError("A response body chunk that is neither text nor bytes");
-    }
-    return text + decoder.decode();
-  } finally {
-    signal.removeEventListener("abort", cancel);
-  }
-}
-
 function urlOf(
   target: Target,
-  params: Json | undefined,
-  query: Json | undefined,
+  params: Input | undefined,
+  query: Input | undefined,
 ): { readonly href: string } | { readonly refusal: string } {
-  const given: JsonObject = isJsonObject(params) ? params : {};
+  const given = isRecord(params) ? params : {};
   const values = new Map<string, string>();
   for (const segment of target.path.split("/")) {
     if (!segment.startsWith(":")) continue;
@@ -499,8 +522,8 @@ function urlOf(
     return { refusal: copy.routedElsewhere(culprits(target, values)) };
   }
   const search = new URLSearchParams();
-  for (const [key, value] of Object.entries(isJsonObject(query) ? query : {})) {
-    for (const item of isJsonArray(value) ? value : [value]) search.append(key, textOf(item));
+  for (const [key, value] of Object.entries(isRecord(query) ? query : {})) {
+    for (const item of isList(value) ? value : [value]) search.append(key, textOf(item));
   }
   const queryString = search.size ? `?${search.toString()}` : "";
   return { href: `${ORIGIN}${path}${queryString}` };
@@ -535,8 +558,62 @@ function culprits(target: Target, values: ReadonlyMap<string, string>): string[]
   return alone.length ? alone : names;
 }
 
-function textOf(value: Json): string {
+function textOf(value: Input): string {
   return typeof value === "string" ? value : JSON.stringify(value);
+}
+
+/**
+ * A body as a browser's form sends it: files as files, text as itself, no
+ * part for `null`, since a form has no null and a browser sends nothing for
+ * no value, and anything else as its JSON text.
+ */
+function formOf(body: { readonly [key: string]: Input }): FormData {
+  const form = new FormData();
+  for (const [key, value] of Object.entries(body)) {
+    if (value === null) continue;
+    const files = isList(value)
+      ? value.flatMap((item) => (item instanceof File ? [item] : []))
+      : [];
+    if (value instanceof File) form.append(key, value);
+    else if (isList(value) && files.length > 0 && files.length === value.length) {
+      for (const file of files) form.append(key, file);
+    } else form.append(key, typeof value === "string" ? value : JSON.stringify(value));
+  }
+  return form;
+}
+
+/**
+ * Whether a route's body takes a file, and so goes to it as a form. Every
+ * field beside a file comes as text, which Elysia 1.4.30 turns into no
+ * number, boolean or list (only an object's JSON it reads), so a field whose
+ * schema takes neither text nor an object fails the boot, naming the route
+ * and the type that reads it from text.
+ */
+function takesForm(owner: string, body: JsonSchema): boolean {
+  const positions = formPositions(body);
+  if (positions.length === 0) return false;
+  const files = new Set(positions.map(({ key }) => key));
+  for (const [name, schema] of properties(body)) {
+    if (files.has(name) || takesTextOrObject(schema)) continue;
+    throw new Error(
+      `${owner}: body.${name} sits beside a file, so it comes as form text, which Elysia turns into no number, boolean or list; declare it t.Numeric, t.BooleanString, t.ArrayString or t.ObjectString`,
+    );
+  }
+  return true;
+}
+
+/** Whether a schema takes a string or an object: by its type, or by any alternative it offers. */
+function takesTextOrObject(schema: JsonSchema): boolean {
+  const type = schema["type"];
+  if (typeof type === "string") return type === "string" || type === "object";
+  if (isJsonArray(type)) return type.includes("string") || type.includes("object");
+  const alternatives = [schema["anyOf"], schema["oneOf"]].flatMap((parts) =>
+    isJsonArray(parts) ? parts.filter(isJsonObject) : [],
+  );
+  const all = schema["allOf"];
+  if (isJsonArray(all)) return all.filter(isJsonObject).every(takesTextOrObject);
+  // A schema that names no type, nor alternatives, takes any value.
+  return alternatives.length === 0 || alternatives.some(takesTextOrObject);
 }
 
 // oxlint-disable-next-line anti-slop/no-unknown-parameters, anti-slop/no-unknown-returns -- reads one key of a loosely typed Elysia structure
