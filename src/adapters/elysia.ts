@@ -1,5 +1,6 @@
 import type { AnyElysia } from "elysia";
 
+import { bytesOf } from "../bytes";
 import {
   catalogue,
   firstSegment,
@@ -13,7 +14,7 @@ import {
 import { copy } from "../copy";
 import { derivedLine, fieldNames, type Action } from "../derived";
 import { filenameOf } from "../disposition";
-import { filePositions, isFileSchema, isList, isRecord, type Input } from "../files";
+import { formPositions, isFileSchema, isList, isRecord, type Input } from "../files";
 import { isJsonArray, isJsonObject, toJson, type Json, type JsonSchema } from "../json";
 import {
   allOf,
@@ -128,7 +129,7 @@ export function fromElysia<Actor>(app: AnyElysia, options: ElysiaOptions<Actor>)
         ),
     });
   }
-  return catalogue(declared, skipped);
+  return catalogue(declared, skipped, ["body"]);
 }
 
 /**
@@ -464,7 +465,8 @@ async function outcomeOf(
         },
       };
     }
-    const text = await bodyOf(response, signal);
+    const text =
+      response.body === null ? "" : new TextDecoder().decode(await bytesOf(response.body, signal));
     if (response.status >= 500) return { failed: new Error(`HTTP ${response.status}: ${text}`) };
     const json = response.headers.get("content-type")?.includes("json") === true;
     if (!response.ok) {
@@ -488,28 +490,6 @@ function parsedOrNothing(text: string): Json | undefined {
     return toJson(parsed);
   } catch {
     return undefined;
-  }
-}
-
-/** A response's body, read until `signal` aborts, which cancels a stream that never ends. */
-async function bodyOf(response: Response, signal: AbortSignal): Promise<string> {
-  const reader = response.body?.getReader();
-  if (reader === undefined) return "";
-  const cancel = () => void reader.cancel();
-  signal.addEventListener("abort", cancel, { once: true });
-  const decoder = new TextDecoder();
-  let text = "";
-  try {
-    for (let chunk = await reader.read(); !chunk.done; chunk = await reader.read()) {
-      // Bun hands a stream's chunks on as they were enqueued, a string included.
-      const part: unknown = chunk.value;
-      if (typeof part === "string") text += part;
-      else if (part instanceof Uint8Array) text += decoder.decode(part, { stream: true });
-      else throw new TypeError("A response body chunk that is neither text nor bytes");
-    }
-    return text + decoder.decode();
-  } finally {
-    signal.removeEventListener("abort", cancel);
   }
 }
 
@@ -582,10 +562,15 @@ function textOf(value: Input): string {
   return typeof value === "string" ? value : JSON.stringify(value);
 }
 
-/** A body as a browser's form sends it: files as files, text as itself, anything else as JSON. */
+/**
+ * A body as a browser's form sends it: files as files, text as itself, no
+ * part for `null`, since a form has no null and a browser sends nothing for
+ * no value, and anything else as its JSON text.
+ */
 function formOf(body: { readonly [key: string]: Input }): FormData {
   const form = new FormData();
   for (const [key, value] of Object.entries(body)) {
+    if (value === null) continue;
     const files = isList(value)
       ? value.flatMap((item) => (item instanceof File ? [item] : []))
       : [];
@@ -598,23 +583,16 @@ function formOf(body: { readonly [key: string]: Input }): FormData {
 }
 
 /**
- * Whether a route's body takes a file, and so goes to it as a form. A form is
- * flat, so a file sits at a property of the body, or as the items of a list
- * there; and every field beside it comes as text, which Elysia 1.4.30 turns
- * into no number, boolean or list (only an object's JSON it reads), so a
- * field whose schema takes neither text nor an object fails the boot, naming
- * the route and the type that reads it from text.
+ * Whether a route's body takes a file, and so goes to it as a form. Every
+ * field beside a file comes as text, which Elysia 1.4.30 turns into no
+ * number, boolean or list (only an object's JSON it reads), so a field whose
+ * schema takes neither text nor an object fails the boot, naming the route
+ * and the type that reads it from text.
  */
 function takesForm(owner: string, body: JsonSchema): boolean {
-  const positions = filePositions(body);
+  const positions = formPositions(body);
   if (positions.length === 0) return false;
-  const deep = positions.find(({ path }) => path.length !== 1);
-  if (deep !== undefined) {
-    throw new Error(
-      `${owner} takes a file at body.${deep.path.join(".")}; a form is flat, so a file sits at a property of the body, or as the items of a list there`,
-    );
-  }
-  const files = new Set(positions.map(({ path }) => path.join(".")));
+  const files = new Set(positions.map(({ key }) => key));
   for (const [name, schema] of properties(body)) {
     if (files.has(name) || takesTextOrObject(schema)) continue;
     throw new Error(

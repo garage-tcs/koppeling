@@ -11,7 +11,7 @@ import {
   type Outcome,
 } from "../catalogue";
 import { derivedLine, fieldNames } from "../derived";
-import { filePositions, isRecord, type Input } from "../files";
+import { holdsFile, isRecord, type Input } from "../files";
 import { isFormInput, toFormData } from "../form";
 import { boundedJson, isJsonObject, toJson, type Json, type JsonObject } from "../json";
 import { acceptsOmitted, allOf, describeSchema, takesObject, type Described } from "../schema";
@@ -42,9 +42,7 @@ function kindOf(type: string): Kind | undefined {
  *
  * A mutation that takes files has `formInput(schema)` as its one input, so
  * its screen and the door send it the same form: the door builds that form
- * with `toFormData`. A file it takes sits at a property of its input, or as
- * the items of a list there, since the form is flat; anything else fails the
- * boot, naming the procedure. A file it answers is a `File`.
+ * with `toFormData`. A file it answers is a `File`.
  */
 export function fromTrpcRouter<Router extends AnyTRPCRouter, Actor>(
   router: Router,
@@ -155,25 +153,12 @@ export function fromTrpcRouter<Router extends AnyTRPCRouter, Actor>(
   return catalogue(declared, skipped);
 }
 
-/**
- * A mutation that takes a file is sent the one form its screen sends: its
- * input is `formInput(schema)` alone, and each file sits where the flat form
- * has a part for it.
- */
+/** A mutation that takes a file is sent the one form its screen sends: its input is `formInput(schema)` alone. */
 function formOnly(owner: string, inputs: readonly unknown[], schema: JsonObject): void {
-  const positions = filePositions(schema);
-  if (positions.length === 0) return;
-  if (inputs.length !== 1 || !isFormInput(inputs[0])) {
-    throw new Error(
-      `${owner} takes a file, so its input is formInput(schema) from koppeling/form, alone: the one form its screen and the door both send`,
-    );
-  }
-  const deep = positions.find(({ path }) => path.length !== 1);
-  if (deep !== undefined) {
-    throw new Error(
-      `${owner} takes a file at "${deep.path.join(".")}"; a form carries a file at a property of the input, or as the items of a list there`,
-    );
-  }
+  if (!holdsFile(schema) || (inputs.length === 1 && isFormInput(inputs[0]))) return;
+  throw new Error(
+    `${owner} takes a file, so its input is formInput(schema) from koppeling/form, alone: the one form its screen and the door both send`,
+  );
 }
 
 interface ProcedureDefinition {

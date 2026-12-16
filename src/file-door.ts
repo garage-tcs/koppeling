@@ -1,32 +1,15 @@
 import { Data, Duration, Effect } from "effect";
 
 import type { Admitted, PersonUnreachable } from "./admission";
-import type { Operation } from "./catalogue";
-import { strayKeys } from "./closed";
+import { bytesOf } from "./bytes";
+import type { Kind } from "./catalogue";
 import { copy } from "./copy";
 import { attachment } from "./disposition";
 import { personOf, type Report } from "./events";
-import { filled, partsOf, type Part } from "./files";
+import { filled, partsOf, type Files, type Part, type Takes } from "./files";
 import type { Json } from "./json";
-import { READ, runOnce, unknownOperation, WRITE, type Ran } from "./run";
-import type { Sealed, Seals } from "./seal";
-
-/** What the host passes to let its door carry files. */
-export interface FilesOptions {
-  /** Where the host mounts `door.file`: each upload place and download link is this URL, a `/`, and a seal. */
-  readonly url: string;
-  /** The secret every seal's key is derived from: at least 32 bytes, shared by every serving slot. */
-  readonly secret: string;
-  /** The most bytes the host holds in memory for one call: one upload's files together, or one file answered. */
-  readonly maxBytes: number;
-  /**
-   * Claims an upload place's id, once: `true` the first time an id is seen,
-   * `false` ever after, on whichever instance; `expires` is when the id may
-   * be forgotten. A host backs it with its own database, such as an insert a
-   * unique key refuses the second time.
-   */
-  readonly claim: (id: string, expires: Date) => boolean | Promise<boolean>;
-}
+import { READ, runOnce, verdict, WRITE, type FileCarriage, type Ran } from "./run";
+import type { Sealed } from "./seal";
 
 /**
  * How long an upload's body may take to arrive once the door starts reading
@@ -70,8 +53,7 @@ const spent = (status: number, sentence: string, details?: Json) =>
   });
 
 interface FileDoor<Actor> {
-  readonly files: FilesOptions;
-  readonly seals: Seals;
+  readonly carriage: FileCarriage;
   readonly report: Report;
   readonly admit: (claims: Sealed["claims"]) => Effect.Effect<Admitted<Actor>, PersonUnreachable>;
 }
@@ -85,7 +67,7 @@ interface FileDoor<Actor> {
  * catalogue that runs.
  */
 export function fileDoor<Actor>(door: FileDoor<Actor>): (request: Request) => Promise<Response> {
-  const prefix = `${new URL(door.files.url).pathname.replace(/\/+$/, "")}/`;
+  const prefix = `${new URL(door.carriage.url).pathname.replace(/\/+$/, "")}/`;
 
   const use = (request: Request) =>
     Effect.gen(function* () {
@@ -94,7 +76,7 @@ export function fileDoor<Actor>(door: FileDoor<Actor>): (request: Request) => Pr
       if (seal === "" || seal.includes("/")) {
         return yield* new Refusal({ status: 404, sentence: copy.sealInvalid });
       }
-      const sealed = yield* door.seals
+      const sealed = yield* door.carriage.seals
         .open(seal)
         .pipe(
           Effect.mapError(({ expired }) =>
@@ -111,17 +93,17 @@ export function fileDoor<Actor>(door: FileDoor<Actor>): (request: Request) => Pr
           headers: { Allow: method },
         });
       }
-      const { actor, operation } = yield* judged(sealed);
+      const { actor, operation, input: given, files } = yield* judged(sealed);
       const runner = { actor, report: door.report };
       const person = { operation: operation.name, ...personOf(sealed.claims) };
-      if (sealed.kind === "read") {
-        const ran = yield* runOnce(runner, operation, sealed.input, READ, {
-          fileBytes: door.files.maxBytes,
+      if (files.carries === "answers") {
+        const ran = yield* runOnce(runner, operation, given, READ, {
+          fileBytes: door.carriage.maxBytes,
         });
         yield* door.report({ kind: "read", ...person, outcome: ran.outcome });
         return ran.outcome === "value" ? download(ran.value) : answered(ran);
       }
-      const input = yield* received(request, sealed, operation);
+      const input = yield* received(request, sealed, given, files);
       const ran = yield* runOnce(runner, operation, input, WRITE, { json: true });
       yield* door.report({ kind: "write", ...person, outcome: ran.outcome });
       return ran.outcome === "value" ? Response.json({ result: ran.value }) : answered(ran);
@@ -142,9 +124,9 @@ export function fileDoor<Actor>(door: FileDoor<Actor>): (request: Request) => Pr
     );
 
   /**
-   * The sealed call judged now: its person admitted again, and its operation
-   * offered to them with the sealed kind, carrying files as it did, and the
-   * sealed input free of keys it does not name.
+   * The sealed call judged now: its person admitted again, and the call
+   * judged by the catalogue that runs as an MCP call with that token would be
+   * (`verdict`), its operation still carrying files as the sealed kind does.
    */
   const judged = (sealed: Sealed) =>
     Effect.gen(function* () {
@@ -162,31 +144,32 @@ export function fileDoor<Actor>(door: FileDoor<Actor>): (request: Request) => Pr
       if ("signIn" in admitted) {
         return yield* new Refusal({ status: 403, sentence: admitted.signIn });
       }
-      const offered = admitted.directory.byName.get(sealed.operation);
-      if (offered === undefined) {
-        return yield* new Refusal({
-          status: 404,
-          sentence: unknownOperation(admitted.directory, sealed.operation).text,
-        });
+      const said = verdict(admitted.directory, sealed.kind, sealed.operation, sealed.input);
+      switch (said.verdict) {
+        case "unknown":
+          return yield* new Refusal({ status: 404, sentence: said.sentence });
+        case "awaits":
+          return yield* new Refusal({ status: 403, sentence: copy.scopeAwaited(said.scopes) });
+        case "otherKind":
+          return yield* new Refusal({ status: 409, sentence: copy.operationChanged });
+        case "strays": {
+          if (carried(said.operation.files, sealed.kind) === undefined) {
+            return yield* new Refusal({ status: 409, sentence: copy.operationChanged });
+          }
+          return yield* new Refusal({
+            status: 422,
+            sentence: said.sentence,
+            details: said.details,
+          });
+        }
+        case "runs": {
+          const files = carried(said.operation.files, sealed.kind);
+          if (files === undefined) {
+            return yield* new Refusal({ status: 409, sentence: copy.operationChanged });
+          }
+          return { actor: admitted.actor, operation: said.operation, input: said.input, files };
+        }
       }
-      const { operation, awaits } = offered;
-      if (awaits.length > 0) {
-        return yield* new Refusal({ status: 403, sentence: copy.scopeAwaited(awaits) });
-      }
-      const carries =
-        sealed.kind === "write" ? operation.files.takes.length > 0 : operation.files.answers;
-      if (operation.kind !== sealed.kind || !carries) {
-        return yield* new Refusal({ status: 409, sentence: copy.operationChanged });
-      }
-      const strays = strayKeys(operation.input, sealed.input);
-      if (strays.length > 0) {
-        return yield* new Refusal({
-          status: 422,
-          sentence: copy.strayKeys(strays),
-          details: strays.map(({ at, unknown, allowed }) => ({ at, unknown, allowed })),
-        });
-      }
-      return { actor: admitted.actor, operation };
     });
 
   /**
@@ -195,9 +178,9 @@ export function fileDoor<Actor>(door: FileDoor<Actor>): (request: Request) => Pr
    * then the place is claimed, then the body is read, counted and bounded in
    * time, and its parts must be exactly the sealed ones, byte for byte.
    */
-  const received = (request: Request, sealed: Sealed, operation: Operation<Actor>) =>
+  const received = (request: Request, sealed: Sealed, given: Json | undefined, files: Takes) =>
     Effect.gen(function* () {
-      const read = partsOf(operation.files.takes, sealed.input);
+      const read = partsOf(files, given);
       if ("refusal" in read || read.parts.length === 0) {
         return yield* new Refusal({ status: 409, sentence: copy.operationChanged });
       }
@@ -216,9 +199,9 @@ export function fileDoor<Actor>(door: FileDoor<Actor>): (request: Request) => Pr
         return yield* new Refusal({ status: 413, sentence: copy.uploadTooLarge(bound) });
       }
       const first = yield* Effect.tryPromise({
-        try: async () => door.files.claim(sealed.id, sealed.expires),
+        try: async () => door.carriage.claim(sealed.id, sealed.expires),
         catch: (cause) =>
-          new HostFailed({ operation: operation.name, cause, sentence: copy.claimUnreachable }),
+          new HostFailed({ operation: sealed.operation, cause, sentence: copy.claimUnreachable }),
       });
       if (!first) return yield* new Refusal({ status: 409, sentence: copy.alreadyUsed });
       const bytes = yield* Effect.tryPromise({
@@ -247,44 +230,37 @@ export function fileDoor<Actor>(door: FileDoor<Actor>): (request: Request) => Pr
           ),
         );
       }
-      return filled(sealed.input, arrived.files);
+      return filled(files, given, arrived.files);
     });
 
   return (request) => Effect.runPromise(use(request));
 }
 
 /**
+ * The operation's files if it still carries them as a call of `kind` does:
+ * a write takes them, a read answers one.
+ */
+function carried(
+  files: Files,
+  kind: Kind,
+): Exclude<Files, { readonly carries: "none" }> | undefined {
+  const carries = kind === "write" ? "takes" : "answers";
+  return files.carries === carries ? files : undefined;
+}
+
+/**
  * The body's bytes, read until `signal` aborts: exactly `length` of them, or
  * undefined where the body is longer or shorter than that, reading no further
- * than one byte past it.
+ * than the chunk that passes it.
  */
 async function bodyOf(
   request: Request,
   length: number,
   signal: AbortSignal,
-): Promise<Uint8Array | undefined> {
-  const reader = request.body?.getReader();
-  if (reader === undefined) return length === 0 ? new Uint8Array(0) : undefined;
-  const cancel = () => void reader.cancel();
-  signal.addEventListener("abort", cancel, { once: true });
-  const bytes = new Uint8Array(length);
-  let at = 0;
-  try {
-    for (let chunk = await reader.read(); !chunk.done; chunk = await reader.read()) {
-      const part: unknown = chunk.value;
-      if (!(part instanceof Uint8Array))
-        throw new TypeError("A request body chunk that is no bytes");
-      if (at + part.length > length) {
-        await reader.cancel();
-        return undefined;
-      }
-      bytes.set(part, at);
-      at += part.length;
-    }
-    return at === length ? bytes : undefined;
-  } finally {
-    signal.removeEventListener("abort", cancel);
-  }
+): Promise<Uint8Array<ArrayBuffer> | undefined> {
+  if (request.body === null) return length === 0 ? new Uint8Array(0) : undefined;
+  const bytes = await bytesOf(request.body, signal, length);
+  return bytes?.length === length ? bytes : undefined;
 }
 
 /**
@@ -297,14 +273,14 @@ async function matched(
   entries: readonly (readonly [string, string | File])[],
   parts: readonly Part[],
 ): Promise<
-  | { readonly files: readonly { readonly at: Part["at"]; readonly file: File }[] }
+  | { readonly files: readonly { readonly part: Part; readonly file: File }[] }
   | { readonly problems: readonly string[] }
 > {
   const sealed = new Map(parts.map((part) => [part.part, part]));
   const given = new Map<string, (string | File)[]>();
   for (const [name, value] of entries) given.set(name, [...(given.get(name) ?? []), value]);
   const problems: string[] = [];
-  const files: { at: Part["at"]; file: File }[] = [];
+  const files: { part: Part; file: File }[] = [];
   for (const [name, values] of given) {
     const part = sealed.get(name);
     const [value] = values;
@@ -315,7 +291,7 @@ async function matched(
     else if ((await sha256(value)) !== part.sha256) problems.push(copy.partSha(name));
     else {
       files.push({
-        at: part.at,
+        part,
         file: new File([value], part.name, { type: part.type ?? "application/octet-stream" }),
       });
     }

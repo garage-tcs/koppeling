@@ -52,7 +52,7 @@ export interface Operation<Actor> {
    */
   readonly omittedInput: Json | undefined;
   readonly output: JsonSchema | undefined;
-  /** The file positions its input has, and whether its output is a file. */
+  /** Whether it takes files, and at which positions, or answers one. */
   readonly files: Files;
   /**
    * Runs the operation once, as `actor`, through the program's own code path,
@@ -145,11 +145,13 @@ const byName = (left: { readonly name: string }, right: { readonly name: string 
  * shown as descriptors. A name or area outside MCP's characters, a name two
  * operations share, or a file in a shape the door cannot carry throws, naming
  * it: each is a program the door would otherwise offer wrongly, and the boot
- * is where a host can fix it.
+ * is where a host can fix it. `form` is where each operation's form, which
+ * takes its files, sits in its input: the input itself, or a key of it.
  */
 export function catalogue<Actor>(
   declared: readonly Declared<Actor>[],
   skipped: readonly Note[],
+  form: readonly string[] = [],
 ): Catalogue<Actor> {
   const seen = new Set<string>();
   for (const { name, area } of declared) {
@@ -178,6 +180,7 @@ export function catalogue<Actor>(
         operation,
         schemaOf(operation.name, "input", operation.input),
         output,
+        form,
       );
       return { ...operation, input: closed(shown), output, files };
     })

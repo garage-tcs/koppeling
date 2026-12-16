@@ -1,13 +1,16 @@
 import { describe, expect, jest, test } from "bun:test";
 
 import { Duration } from "effect";
+import { Elysia, t } from "elysia";
 import { z } from "zod";
 
 import { catalogue, type Catalogue, type Kind } from "../src/catalogue";
 import { copy } from "../src/copy";
 import { RECEIVE_TIME_LIMIT } from "../src/file-door";
+import { fromElysia } from "../src/index";
 import type { JsonObject } from "../src/json";
 import { OPERATION_TIME_LIMIT } from "../src/run";
+import { credential } from "./fixtures/api";
 import {
   BREAKS,
   documents,
@@ -704,5 +707,64 @@ describe("a sealed call judged by the catalogue that runs now", () => {
     expect(ran).toEqual([]);
     // Refused before its claim, the place is still the person's on the door it was made for.
     expect((await minting.door.file(await posted(place.url, form()))).status).toBe(200);
+  });
+});
+
+describe("an Elysia route's form beside a file", () => {
+  test("a null is left out, as the route reads no value, and a number or a boolean for a text field comes as its text", async () => {
+    // Differential: what the route makes of a browser's form of the same
+    // fields, which sends nothing for no value, and of the same null as JSON.
+    const bodies: unknown[] = [];
+    const fields = {
+      note: t.Optional(t.String()),
+      memo: t.Optional(t.Nullable(t.String())),
+      title: t.String(),
+      urgent: t.String(),
+    };
+    const notes = () =>
+      new Elysia({ prefix: "/api/v1/notes" })
+        .post(
+          "/",
+          ({ body: { scan, ...text } }) => {
+            bodies.push(text);
+            return { kept: scan.name };
+          },
+          { body: t.Object({ ...fields, scan: t.File() }) },
+        )
+        .post("/plain", ({ body }) => bodies.push(body), { body: t.Object(fields) });
+    using provider = await identityProvider();
+    const door = filesDoor(
+      { ...apiProgram, catalogue: () => fromElysia(notes(), { credential, mount: "/api/v1" }) },
+      provider,
+    );
+    const { scan } = files();
+    const client = await door.client();
+    const place = await uploadPlace(client, "notes.post", {
+      body: { note: null, memo: null, title: 5, urgent: true, scan: await descriptorOf(scan) },
+    });
+    await client.close();
+    const browser = new FormData();
+    browser.append("title", "5");
+    browser.append("urgent", "true");
+    browser.append("scan", scan);
+
+    const fromDoor = await door.door.file(await posted(place.url, formOf([["body.scan", scan]])));
+    const fromBrowser = await notes().handle(
+      new Request("https://api.example/api/v1/notes", { method: "POST", body: browser }),
+    );
+    const asJson = await notes().handle(
+      new Request("https://api.example/api/v1/notes/plain", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ memo: null, title: "5", urgent: "true" }),
+      }),
+    );
+
+    expect([fromDoor.status, fromBrowser.status, asJson.status]).toEqual([200, 200, 200]);
+    expect(bodies).toEqual([
+      { title: "5", urgent: "true" },
+      { title: "5", urgent: "true" },
+      { memo: null, title: "5", urgent: "true" },
+    ]);
   });
 });

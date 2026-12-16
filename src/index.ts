@@ -18,10 +18,10 @@ export {
   type Koppeling,
   type KoppelingEvent,
   type KoppelingOptions,
+  type FilesOptions,
   type ReadOutcome,
   type WriteOutcome,
 } from "./door";
-export type { FilesOptions } from "./file-door";
 export type { FilePosition, Files, Input } from "./files";
 export { glossaryFrom, type GlossaryOptions } from "./glossary";
 export type { Json, JsonObject, JsonSchema } from "./json";

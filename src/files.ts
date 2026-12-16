@@ -19,19 +19,30 @@ export function isRecord(value: Input | undefined): value is { readonly [key: st
 export const isList = (value: Input | undefined): value is readonly Input[] => Array.isArray(value);
 
 /**
- * A place in an operation's input that holds a file: a property, named by the
- * keys that lead to it, holding one file, or (`many`) a list of them.
+ * A file position: a key of an operation's form holding one file, or
+ * (`many`) a list of them.
  */
 export interface FilePosition {
-  readonly path: readonly string[];
+  readonly key: string;
   readonly many: boolean;
 }
 
-/** What one operation does with files: the positions it takes them at, and whether it answers one. */
-export interface Files {
-  readonly takes: readonly FilePosition[];
-  readonly answers: boolean;
-}
+/**
+ * What one operation does with files: nothing, take them at its positions, or
+ * answer one as its whole output, never both.
+ */
+export type Files =
+  | { readonly carries: "none" }
+  | {
+      readonly carries: "takes";
+      /** Where its form sits in its input: the input itself (`[]`), or a key of it (`["body"]`). */
+      readonly form: readonly string[];
+      readonly positions: readonly [FilePosition, ...FilePosition[]];
+    }
+  | { readonly carries: "answers" };
+
+/** The files of an operation that takes them. */
+export type Takes = Extract<Files, { readonly carries: "takes" }>;
 
 /**
  * How an agent names a file it will send: its name, its length in bytes, the
@@ -45,12 +56,13 @@ interface Descriptor {
 }
 
 /**
- * One file of an upload: where it goes in the input (a position's keys, and a
- * list's index after them), the multipart part it comes in (those joined with
- * `.`), and what the agent said it is.
+ * One file of an upload: the position's key it goes to, and its index in a
+ * list there; the multipart part it comes in (the form's place, the key and
+ * the index joined with `.`); and what the agent said it is.
  */
 export interface Part extends Descriptor {
-  readonly at: readonly (string | number)[];
+  readonly key: string;
+  readonly index?: number;
   readonly part: string;
 }
 
@@ -82,34 +94,33 @@ function descriptorSchema(position: JsonSchema): JsonSchema {
 }
 
 /**
- * The file positions of an input schema, found along its objects' properties
- * (an `allOf` part's included, as a procedure with several inputs writes
- * them): a property whose schema is a file, or a list whose items are. Each
- * position's file schema is returned beside it, to tell it from a file
- * anywhere else.
+ * The file positions of a form's schema, each with its file schema, to tell
+ * it from a file anywhere else: a property whose schema is a file, or a list
+ * whose items are, the form's own or an `allOf` part's (as a procedure or
+ * route with several input schemas writes them).
  */
-function positionsOf(schema: JsonSchema, path: readonly string[] = []) {
-  const found: { position: FilePosition; file: JsonSchema }[] = [];
-  const parts = schema["allOf"];
-  for (const part of isJsonArray(parts) ? parts.filter(isJsonObject) : []) {
-    found.push(...positionsOf(part, path));
-  }
-  const properties = schema["properties"];
-  for (const [key, child] of Object.entries(isJsonObject(properties) ? properties : {})) {
-    if (!isJsonObject(child)) continue;
-    const items = child["items"];
-    if (isFileSchema(child))
-      found.push({ position: { path: [...path, key], many: false }, file: child });
-    else if (child["type"] === "array" && isJsonObject(items) && isFileSchema(items)) {
-      found.push({ position: { path: [...path, key], many: true }, file: items });
-    } else found.push(...positionsOf(child, [...path, key]));
-  }
-  return found;
+function positionsIn(form: JsonSchema): { position: FilePosition; file: JsonSchema }[] {
+  const parts = form["allOf"];
+  const own = form["properties"];
+  return [
+    ...(isJsonArray(parts) ? parts.filter(isJsonObject) : []).flatMap(positionsIn),
+    ...Object.entries(isJsonObject(own) ? own : {}).flatMap(([key, child]) => {
+      if (!isJsonObject(child)) return [];
+      const items = child["items"];
+      if (isFileSchema(child)) return [{ position: { key, many: false }, file: child }];
+      return child["type"] === "array" && isJsonObject(items) && isFileSchema(items)
+        ? [{ position: { key, many: true }, file: items }]
+        : [];
+    }),
+  ];
 }
 
-/** The file positions of an input schema, as {@link filesOf} finds them. */
-export const filePositions = (schema: JsonSchema): FilePosition[] =>
-  positionsOf(schema).map(({ position }) => position);
+/** The file positions of a form's schema, as {@link filesOf} reads them at the form's place. */
+export const formPositions = (form: JsonSchema): FilePosition[] =>
+  positionsIn(form).map(({ position }) => position);
+
+/** Whether a file sits anywhere in `schema`. */
+export const holdsFile = (schema: JsonSchema): boolean => filesIn(schema, "input").length > 0;
 
 /** Where in `schema` a file sits, as `input.a.items`, for every file schema in it. */
 function filesIn(schema: Json, at: string): { readonly at: string; readonly file: JsonObject }[] {
@@ -121,23 +132,30 @@ function filesIn(schema: Json, at: string): { readonly at: string; readonly file
 
 /**
  * What `operation` does with files, read from its input and output schemas,
- * and its input as `describe` shows it: each file position a descriptor.
- * Every shape the door cannot carry throws, naming the operation: a read that
- * takes a file, a write that answers one, an operation that does both, an
- * output that mixes a file with JSON, and a file anywhere but at a position,
- * or at a position under a key no part's name carries.
+ * and its input as `describe` shows it: each file position a descriptor. A
+ * file position is one key below `form`, the place of the operation's form in
+ * its input: the input itself, or a key of it. Every shape the door cannot
+ * carry throws, naming the operation: a read that takes a file, a write that
+ * answers one, an operation that does both, an output that mixes a file with
+ * JSON, a file anywhere but at a position, and a position under a key no
+ * part's name carries.
  */
 export function filesOf(
   operation: { readonly name: string; readonly kind: Kind },
   input: JsonSchema,
   output: JsonSchema | undefined,
+  form: readonly string[],
 ): { readonly files: Files; readonly shown: JsonSchema } {
   const owner = `Operation "${operation.name}"`;
-  const found = positionsOf(input);
+  const formSchema = form.reduce<JsonSchema | undefined>((schema, key) => {
+    const own = schema?.["properties"];
+    const child = isJsonObject(own) ? own[key] : undefined;
+    return isJsonObject(child) ? child : undefined;
+  }, input);
+  const found = formSchema === undefined ? [] : positionsIn(formSchema);
   const answers = isFileSchema(output);
-  const takes = found.map(({ position }) => position);
-  if (takes.length > 0 && answers) throw new Error(`${owner} both takes and answers a file`);
-  if (takes.length > 0 && operation.kind === "read") {
+  if (found.length > 0 && answers) throw new Error(`${owner} both takes and answers a file`);
+  if (found.length > 0 && operation.kind === "read") {
     throw new Error(`${owner} is a read that takes a file; only a write takes files`);
   }
   if (answers && operation.kind === "write") {
@@ -154,18 +172,22 @@ export function filesOf(
   const elsewhere = filesIn(input, "input").filter(({ file }) => !placed.has(file));
   if (elsewhere.length > 0) {
     throw new Error(
-      `${owner} takes a file at ${elsewhere.map(({ at }) => at).join(", ")}, where the door carries none: a file sits at a property of an object, or as the items of a list there`,
+      `${owner} takes a file at ${elsewhere.map(({ at }) => at).join(", ")}, where the door carries none: a file sits at a property of ${["input", ...form].join(".")}, or as the items of a list property there`,
     );
   }
-  const unnamed = takes.find(({ path }) => !path.every(namesPart));
+  const positions = found.map(({ position }) => position);
+  const unnamed = positions.find(({ key }) => !namesPart(key));
   if (unnamed !== undefined) {
     throw new Error(
-      `${owner} takes a file at ${JSON.stringify(unnamed.path)}, under a key no part's name carries: it is empty, or holds a ".", a quote, a backslash or a control character`,
+      `${owner} takes a file at ${JSON.stringify([...form, unnamed.key])}, under a key no part's name carries: it is empty, or holds a ".", a quote, a backslash or a control character`,
     );
   }
+  if (answers) return { files: { carries: "answers" }, shown: input };
+  const [first, ...rest] = positions;
+  if (first === undefined) return { files: { carries: "none" }, shown: input };
   return {
-    files: { takes, answers },
-    shown: takes.length > 0 ? withDescriptors(input, placed) : input,
+    files: { carries: "takes", form, positions: [first, ...rest] },
+    shown: withDescriptors(input, placed),
   };
 }
 
@@ -182,47 +204,48 @@ function withDescriptors(schema: JsonSchema, files: ReadonlySet<JsonSchema>): Js
   return shown;
 }
 
-/** The value at `path` in `input`, or undefined where any step is missing. */
-function valueAt(input: Input | undefined, path: readonly string[]): Input | undefined {
+/** The fields of the form `files` takes in `input`: none where it gives no object there. */
+function formFields(files: Takes, input: Input | undefined): { readonly [key: string]: Input } {
   let value = input;
-  for (const key of path) value = isRecord(value) ? value[key] : undefined;
-  return value;
+  for (const key of files.form) value = isRecord(value) ? value[key] : undefined;
+  return isRecord(value) ? value : {};
 }
 
 /**
- * The parts an upload of `input` comes in, one per descriptor at each of
- * `positions`, or the sentence that names the first descriptor that is not
- * one. A position left out takes no part.
+ * The parts an upload of `input` comes in, one per descriptor at each of the
+ * positions `files` takes, or the sentence that names the first descriptor
+ * that is not one. A position left out takes no part.
  */
 export function partsOf(
-  positions: readonly FilePosition[],
+  files: Takes,
   input: Json | undefined,
 ): { readonly parts: readonly Part[] } | { readonly refusal: string } {
+  const fields = formFields(files, input);
   const parts: Part[] = [];
-  for (const { path, many } of positions) {
-    const given = valueAt(input, path);
+  for (const { key, many } of files.positions) {
+    const given = fields[key];
     if (given === undefined) continue;
+    const at = [...files.form, key].join(".");
     if (!many) {
-      const read = descriptor(path, given);
+      const read = descriptor(at, given);
       if ("refusal" in read) return read;
-      parts.push(read);
+      parts.push({ ...read, key });
       continue;
     }
-    if (!isList(given)) return { refusal: copy.notADescriptorList(path.join(".")) };
+    if (!isList(given)) return { refusal: copy.notADescriptorList(at) };
     for (const [index, item] of given.entries()) {
-      const read = descriptor([...path, index], item);
+      const read = descriptor(`${at}.${index}`, item);
       if ("refusal" in read) return read;
-      parts.push(read);
+      parts.push({ ...read, key, index });
     }
   }
   return { parts };
 }
 
 function descriptor(
-  at: readonly (string | number)[],
+  part: string,
   given: Input,
-): Part | { readonly refusal: string } {
-  const part = at.join(".");
+): (Descriptor & { readonly part: string }) | { readonly refusal: string } {
   const bad = (field: keyof typeof copy.descriptorFields) => ({
     refusal: copy.badDescriptor(part, copy.descriptorFields[field]),
   });
@@ -232,28 +255,35 @@ function descriptor(
   if (typeof size !== "number" || !Number.isSafeInteger(size) || size < 0) return bad("size");
   if (typeof sha256 !== "string" || !SHA256.test(sha256)) return bad("sha256");
   if (type !== undefined && typeof type !== "string") return bad("type");
-  return { at, part, name, size, sha256, ...(type === undefined ? {} : { type }) };
+  return { part, name, size, sha256, ...(type === undefined ? {} : { type }) };
 }
 
-/** `input` with each of `arrived`'s files in place of the descriptor at its part's place. */
+/**
+ * `input` with each file of `arrived` in place of its descriptor: at its
+ * key, or, for a list, the list's files in their parts' order. Every part
+ * {@link partsOf} read arrived, so a list is its parts' files whole.
+ */
 export function filled(
+  files: Takes,
   input: Json | undefined,
-  arrived: readonly { readonly at: readonly (string | number)[]; readonly file: File }[],
-): Input | undefined {
-  let value: Input | undefined = input;
-  for (const { at, file } of arrived) value = withFileAt(value, at, file);
-  return value;
+  arrived: readonly { readonly part: Part; readonly file: File }[],
+): Input {
+  const fields: { [key: string]: Input } = { ...formFields(files, input) };
+  const lists = new Map<string, { readonly index: number; readonly file: File }[]>();
+  for (const { part, file } of arrived) {
+    if (part.index === undefined) fields[part.key] = file;
+    else lists.set(part.key, [...(lists.get(part.key) ?? []), { index: part.index, file }]);
+  }
+  for (const [key, list] of lists) {
+    fields[key] = list.toSorted((left, right) => left.index - right.index).map(({ file }) => file);
+  }
+  return placedAt(input, files.form, fields);
 }
 
-/** `value` with `file` at `at`, which {@link partsOf} read from that same value. */
-function withFileAt(value: Input | undefined, at: readonly (string | number)[], file: File): Input {
-  const [step, ...rest] = at;
-  if (step === undefined) return file;
-  if (typeof step === "number" && isList(value)) {
-    return value.map((item, index) => (index === step ? withFileAt(item, rest, file) : item));
-  }
-  if (typeof step === "string" && isRecord(value)) {
-    return { ...value, [step]: withFileAt(value[step], rest, file) };
-  }
-  throw new Error(`A part's place ${at.join(".")} is not in the input it was read from`);
+/** `value` with `placed` at `path`. */
+function placedAt(value: Input | undefined, path: readonly string[], placed: Input): Input {
+  const [key, ...rest] = path;
+  if (key === undefined) return placed;
+  const record = isRecord(value) ? value : {};
+  return { ...record, [key]: placedAt(record[key], rest, placed) };
 }

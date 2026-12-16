@@ -1,6 +1,37 @@
 import { isFormInput, namesPart, toFormData } from "./form.js";
 import { DEFAULT_MAX_REQUEST_BODY_SIZE, McpServer, WebStandardStreamableHTTPServerTransport, createMcpHandler, fromJsonSchema, getOAuthProtectedResourceMetadataUrl, isLegacyRequest, isSpecType, readRequestBody } from "@modelcontextprotocol/server";
 import { EncryptJWT, base64url, createRemoteJWKSet, errors, jwtDecrypt, jwtVerify } from "jose";
+//#region src/bytes.ts
+async function bytesOf(stream, signal, most = Number.POSITIVE_INFINITY) {
+	const reader = stream.getReader();
+	const cancel = () => void reader.cancel();
+	signal.addEventListener("abort", cancel, { once: true });
+	const chunks = [];
+	let length = 0;
+	try {
+		for (let chunk = await reader.read(); !chunk.done; chunk = await reader.read()) {
+			const part = chunk.value;
+			const bytes = typeof part === "string" ? new TextEncoder().encode(part) : part;
+			if (!(bytes instanceof Uint8Array)) throw new TypeError("A stream's chunk that is neither text nor bytes");
+			length += bytes.length;
+			if (length > most) {
+				await reader.cancel();
+				return;
+			}
+			chunks.push(bytes);
+		}
+	} finally {
+		signal.removeEventListener("abort", cancel);
+	}
+	const whole = new Uint8Array(length);
+	let at = 0;
+	for (const chunk of chunks) {
+		whole.set(chunk, at);
+		at += chunk.length;
+	}
+	return whole;
+}
+//#endregion
 //#region src/json.ts
 function isJsonObject(value) {
 	return typeof value === "object" && value !== null && !isJsonArray(value);
@@ -461,40 +492,37 @@ function descriptorSchema(position) {
 	};
 }
 /**
-* The file positions of an input schema, found along its objects' properties
-* (an `allOf` part's included, as a procedure with several inputs writes
-* them): a property whose schema is a file, or a list whose items are. Each
-* position's file schema is returned beside it, to tell it from a file
-* anywhere else.
+* The file positions of a form's schema, each with its file schema, to tell
+* it from a file anywhere else: a property whose schema is a file, or a list
+* whose items are, the form's own or an `allOf` part's (as a procedure or
+* route with several input schemas writes them).
 */
-function positionsOf(schema, path = []) {
-	const found = [];
-	const parts = schema["allOf"];
-	for (const part of isJsonArray(parts) ? parts.filter(isJsonObject) : []) found.push(...positionsOf(part, path));
-	const properties = schema["properties"];
-	for (const [key, child] of Object.entries(isJsonObject(properties) ? properties : {})) {
-		if (!isJsonObject(child)) continue;
+function positionsIn(form) {
+	const parts = form["allOf"];
+	const own = form["properties"];
+	return [...(isJsonArray(parts) ? parts.filter(isJsonObject) : []).flatMap(positionsIn), ...Object.entries(isJsonObject(own) ? own : {}).flatMap(([key, child]) => {
+		if (!isJsonObject(child)) return [];
 		const items = child["items"];
-		if (isFileSchema(child)) found.push({
+		if (isFileSchema(child)) return [{
 			position: {
-				path: [...path, key],
+				key,
 				many: false
 			},
 			file: child
-		});
-		else if (child["type"] === "array" && isJsonObject(items) && isFileSchema(items)) found.push({
+		}];
+		return child["type"] === "array" && isJsonObject(items) && isFileSchema(items) ? [{
 			position: {
-				path: [...path, key],
+				key,
 				many: true
 			},
 			file: items
-		});
-		else found.push(...positionsOf(child, [...path, key]));
-	}
-	return found;
+		}] : [];
+	})];
 }
-/** The file positions of an input schema, as {@link filesOf} finds them. */
-const filePositions = (schema) => positionsOf(schema).map(({ position }) => position);
+/** The file positions of a form's schema, as {@link filesOf} reads them at the form's place. */
+const formPositions = (form) => positionsIn(form).map(({ position }) => position);
+/** Whether a file sits anywhere in `schema`. */
+const holdsFile = (schema) => filesIn(schema, "input").length > 0;
 /** Where in `schema` a file sits, as `input.a.items`, for every file schema in it. */
 function filesIn(schema, at) {
 	if (isJsonArray(schema)) return schema.flatMap((item, index) => filesIn(item, `${at}[${index}]`));
@@ -507,32 +535,49 @@ function filesIn(schema, at) {
 }
 /**
 * What `operation` does with files, read from its input and output schemas,
-* and its input as `describe` shows it: each file position a descriptor.
-* Every shape the door cannot carry throws, naming the operation: a read that
-* takes a file, a write that answers one, an operation that does both, an
-* output that mixes a file with JSON, and a file anywhere but at a position,
-* or at a position under a key no part's name carries.
+* and its input as `describe` shows it: each file position a descriptor. A
+* file position is one key below `form`, the place of the operation's form in
+* its input: the input itself, or a key of it. Every shape the door cannot
+* carry throws, naming the operation: a read that takes a file, a write that
+* answers one, an operation that does both, an output that mixes a file with
+* JSON, a file anywhere but at a position, and a position under a key no
+* part's name carries.
 */
-function filesOf$1(operation, input, output) {
+function filesOf(operation, input, output, form) {
 	const owner = `Operation "${operation.name}"`;
-	const found = positionsOf(input);
+	const formSchema = form.reduce((schema, key) => {
+		const own = schema?.["properties"];
+		const child = isJsonObject(own) ? own[key] : void 0;
+		return isJsonObject(child) ? child : void 0;
+	}, input);
+	const found = formSchema === void 0 ? [] : positionsIn(formSchema);
 	const answers = isFileSchema(output);
-	const takes = found.map(({ position }) => position);
-	if (takes.length > 0 && answers) throw new Error(`${owner} both takes and answers a file`);
-	if (takes.length > 0 && operation.kind === "read") throw new Error(`${owner} is a read that takes a file; only a write takes files`);
+	if (found.length > 0 && answers) throw new Error(`${owner} both takes and answers a file`);
+	if (found.length > 0 && operation.kind === "read") throw new Error(`${owner} is a read that takes a file; only a write takes files`);
 	if (answers && operation.kind === "write") throw new Error(`${owner} is a write that answers a file; only a read answers one`);
 	if (output !== void 0 && !answers && filesIn(output, "output").length > 0) throw new Error(`${owner} answers a file beside JSON at ${filesIn(output, "output").map(({ at }) => at).join(", ")}; a file is an output whole`);
 	const placed = new Set(found.map(({ file }) => file));
 	const elsewhere = filesIn(input, "input").filter(({ file }) => !placed.has(file));
-	if (elsewhere.length > 0) throw new Error(`${owner} takes a file at ${elsewhere.map(({ at }) => at).join(", ")}, where the door carries none: a file sits at a property of an object, or as the items of a list there`);
-	const unnamed = takes.find(({ path }) => !path.every(namesPart));
-	if (unnamed !== void 0) throw new Error(`${owner} takes a file at ${JSON.stringify(unnamed.path)}, under a key no part's name carries: it is empty, or holds a ".", a quote, a backslash or a control character`);
+	if (elsewhere.length > 0) throw new Error(`${owner} takes a file at ${elsewhere.map(({ at }) => at).join(", ")}, where the door carries none: a file sits at a property of ${["input", ...form].join(".")}, or as the items of a list property there`);
+	const positions = found.map(({ position }) => position);
+	const unnamed = positions.find(({ key }) => !namesPart(key));
+	if (unnamed !== void 0) throw new Error(`${owner} takes a file at ${JSON.stringify([...form, unnamed.key])}, under a key no part's name carries: it is empty, or holds a ".", a quote, a backslash or a control character`);
+	if (answers) return {
+		files: { carries: "answers" },
+		shown: input
+	};
+	const [first, ...rest] = positions;
+	if (first === void 0) return {
+		files: { carries: "none" },
+		shown: input
+	};
 	return {
 		files: {
-			takes,
-			answers
+			carries: "takes",
+			form,
+			positions: [first, ...rest]
 		},
-		shown: takes.length > 0 ? withDescriptors(input, placed) : input
+		shown: withDescriptors(input, placed)
 	};
 }
 /** `schema` with each of `files` replaced by the descriptor an agent gives in its place. */
@@ -547,39 +592,47 @@ function withDescriptors(schema, files) {
 	if (!isJsonObject(shown)) throw new Error("A schema replaced into no object");
 	return shown;
 }
-/** The value at `path` in `input`, or undefined where any step is missing. */
-function valueAt(input, path) {
+/** The fields of the form `files` takes in `input`: none where it gives no object there. */
+function formFields(files, input) {
 	let value = input;
-	for (const key of path) value = isRecord$1(value) ? value[key] : void 0;
-	return value;
+	for (const key of files.form) value = isRecord$1(value) ? value[key] : void 0;
+	return isRecord$1(value) ? value : {};
 }
 /**
-* The parts an upload of `input` comes in, one per descriptor at each of
-* `positions`, or the sentence that names the first descriptor that is not
-* one. A position left out takes no part.
+* The parts an upload of `input` comes in, one per descriptor at each of the
+* positions `files` takes, or the sentence that names the first descriptor
+* that is not one. A position left out takes no part.
 */
-function partsOf(positions, input) {
+function partsOf(files, input) {
+	const fields = formFields(files, input);
 	const parts = [];
-	for (const { path, many } of positions) {
-		const given = valueAt(input, path);
+	for (const { key, many } of files.positions) {
+		const given = fields[key];
 		if (given === void 0) continue;
+		const at = [...files.form, key].join(".");
 		if (!many) {
-			const read = descriptor(path, given);
+			const read = descriptor(at, given);
 			if ("refusal" in read) return read;
-			parts.push(read);
+			parts.push({
+				...read,
+				key
+			});
 			continue;
 		}
-		if (!isList$1(given)) return { refusal: copy$2.notADescriptorList(path.join(".")) };
+		if (!isList$1(given)) return { refusal: copy$2.notADescriptorList(at) };
 		for (const [index, item] of given.entries()) {
-			const read = descriptor([...path, index], item);
+			const read = descriptor(`${at}.${index}`, item);
 			if ("refusal" in read) return read;
-			parts.push(read);
+			parts.push({
+				...read,
+				key,
+				index
+			});
 		}
 	}
 	return { parts };
 }
-function descriptor(at, given) {
-	const part = at.join(".");
+function descriptor(part, given) {
 	const bad = (field) => ({ refusal: copy$2.badDescriptor(part, copy$2.descriptorFields[field]) });
 	if (!isRecord$1(given)) return bad("whole");
 	const { name, size, sha256, type } = given;
@@ -588,7 +641,6 @@ function descriptor(at, given) {
 	if (typeof sha256 !== "string" || !SHA256.test(sha256)) return bad("sha256");
 	if (type !== void 0 && typeof type !== "string") return bad("type");
 	return {
-		at,
 		part,
 		name,
 		size,
@@ -596,22 +648,31 @@ function descriptor(at, given) {
 		...type === void 0 ? {} : { type }
 	};
 }
-/** `input` with each of `arrived`'s files in place of the descriptor at its part's place. */
-function filled(input, arrived) {
-	let value = input;
-	for (const { at, file } of arrived) value = withFileAt(value, at, file);
-	return value;
+/**
+* `input` with each file of `arrived` in place of its descriptor: at its
+* key, or, for a list, the list's files in their parts' order. Every part
+* {@link partsOf} read arrived, so a list is its parts' files whole.
+*/
+function filled(files, input, arrived) {
+	const fields = { ...formFields(files, input) };
+	const lists = /* @__PURE__ */ new Map();
+	for (const { part, file } of arrived) if (part.index === void 0) fields[part.key] = file;
+	else lists.set(part.key, [...lists.get(part.key) ?? [], {
+		index: part.index,
+		file
+	}]);
+	for (const [key, list] of lists) fields[key] = list.toSorted((left, right) => left.index - right.index).map(({ file }) => file);
+	return placedAt(input, files.form, fields);
 }
-/** `value` with `file` at `at`, which {@link partsOf} read from that same value. */
-function withFileAt(value, at, file) {
-	const [step, ...rest] = at;
-	if (step === void 0) return file;
-	if (typeof step === "number" && isList$1(value)) return value.map((item, index) => index === step ? withFileAt(item, rest, file) : item);
-	if (typeof step === "string" && isRecord$1(value)) return {
-		...value,
-		[step]: withFileAt(value[step], rest, file)
+/** `value` with `placed` at `path`. */
+function placedAt(value, path, placed) {
+	const [key, ...rest] = path;
+	if (key === void 0) return placed;
+	const record = isRecord$1(value) ? value : {};
+	return {
+		...record,
+		[key]: placedAt(record[key], rest, placed)
 	};
-	throw new Error(`A part's place ${at.join(".")} is not in the input it was read from`);
 }
 //#endregion
 //#region src/catalogue.ts
@@ -653,9 +714,10 @@ const byName = (left, right) => left.name < right.name ? -1 : left.name > right.
 * shown as descriptors. A name or area outside MCP's characters, a name two
 * operations share, or a file in a shape the door cannot carry throws, naming
 * it: each is a program the door would otherwise offer wrongly, and the boot
-* is where a host can fix it.
+* is where a host can fix it. `form` is where each operation's form, which
+* takes its files, sits in its input: the input itself, or a key of it.
 */
-function catalogue(declared, skipped) {
+function catalogue(declared, skipped, form = []) {
 	const seen = /* @__PURE__ */ new Set();
 	for (const { name, area } of declared) {
 		if (!NAME.test(name) || name.length > MAX_NAME_LENGTH) throw new Error(`"${name}" is not a valid operation name (letters, digits, _, - and .)`);
@@ -675,7 +737,7 @@ function catalogue(declared, skipped) {
 	return {
 		operations: declared.map((operation) => {
 			const output = operation.output === void 0 ? void 0 : schemaOf(operation.name, "output", operation.output);
-			const { files, shown } = filesOf$1(operation, schemaOf(operation.name, "input", operation.input), output);
+			const { files, shown } = filesOf(operation, schemaOf(operation.name, "input", operation.input), output, form);
 			return {
 				...operation,
 				input: closed(shown),
@@ -18681,7 +18743,7 @@ function fromElysia(app, options) {
 			}, input, signal)
 		});
 	}
-	return catalogue(declared, skipped);
+	return catalogue(declared, skipped, ["body"]);
 }
 /**
 * What a method says about a route, the HTTP way: GET and HEAD change
@@ -18900,7 +18962,7 @@ async function outcomeOf(response, target, signal) {
 			type: response.headers.get("content-type") ?? "",
 			bytes: response.body ?? new Blob([]).stream()
 		} };
-		const text = await bodyOf$1(response, signal);
+		const text = response.body === null ? "" : new TextDecoder().decode(await bytesOf(response.body, signal));
 		if (response.status >= 500) return { failed: /* @__PURE__ */ new Error(`HTTP ${response.status}: ${text}`) };
 		const json = response.headers.get("content-type")?.includes("json") === true;
 		if (!response.ok) {
@@ -18924,26 +18986,6 @@ function parsedOrNothing(text) {
 		return toJson(JSON.parse(text));
 	} catch {
 		return;
-	}
-}
-/** A response's body, read until `signal` aborts, which cancels a stream that never ends. */
-async function bodyOf$1(response, signal) {
-	const reader = response.body?.getReader();
-	if (reader === void 0) return "";
-	const cancel = () => void reader.cancel();
-	signal.addEventListener("abort", cancel, { once: true });
-	const decoder = new TextDecoder();
-	let text = "";
-	try {
-		for (let chunk = await reader.read(); !chunk.done; chunk = await reader.read()) {
-			const part = chunk.value;
-			if (typeof part === "string") text += part;
-			else if (part instanceof Uint8Array) text += decoder.decode(part, { stream: true });
-			else throw new TypeError("A response body chunk that is neither text nor bytes");
-		}
-		return text + decoder.decode();
-	} finally {
-		signal.removeEventListener("abort", cancel);
 	}
 }
 function urlOf(target, params, query) {
@@ -18988,10 +19030,15 @@ function culprits(target, values) {
 function textOf(value) {
 	return typeof value === "string" ? value : JSON.stringify(value);
 }
-/** A body as a browser's form sends it: files as files, text as itself, anything else as JSON. */
+/**
+* A body as a browser's form sends it: files as files, text as itself, no
+* part for `null`, since a form has no null and a browser sends nothing for
+* no value, and anything else as its JSON text.
+*/
 function formOf(body) {
 	const form = new FormData();
 	for (const [key, value] of Object.entries(body)) {
+		if (value === null) continue;
 		const files = isList$1(value) ? value.flatMap((item) => item instanceof File ? [item] : []) : [];
 		if (value instanceof File) form.append(key, value);
 		else if (isList$1(value) && files.length > 0 && files.length === value.length) for (const file of files) form.append(key, file);
@@ -19000,19 +19047,16 @@ function formOf(body) {
 	return form;
 }
 /**
-* Whether a route's body takes a file, and so goes to it as a form. A form is
-* flat, so a file sits at a property of the body, or as the items of a list
-* there; and every field beside it comes as text, which Elysia 1.4.30 turns
-* into no number, boolean or list (only an object's JSON it reads), so a
-* field whose schema takes neither text nor an object fails the boot, naming
-* the route and the type that reads it from text.
+* Whether a route's body takes a file, and so goes to it as a form. Every
+* field beside a file comes as text, which Elysia 1.4.30 turns into no
+* number, boolean or list (only an object's JSON it reads), so a field whose
+* schema takes neither text nor an object fails the boot, naming the route
+* and the type that reads it from text.
 */
 function takesForm(owner, body) {
-	const positions = filePositions(body);
+	const positions = formPositions(body);
 	if (positions.length === 0) return false;
-	const deep = positions.find(({ path }) => path.length !== 1);
-	if (deep !== void 0) throw new Error(`${owner} takes a file at body.${deep.path.join(".")}; a form is flat, so a file sits at a property of the body, or as the items of a list there`);
-	const files = new Set(positions.map(({ path }) => path.join(".")));
+	const files = new Set(positions.map(({ key }) => key));
 	for (const [name, schema] of properties(body)) {
 		if (files.has(name) || takesTextOrObject(schema)) continue;
 		throw new Error(`${owner}: body.${name} sits beside a file, so it comes as form text, which Elysia turns into no number, boolean or list; declare it t.Numeric, t.BooleanString, t.ArrayString or t.ObjectString`);
@@ -19054,9 +19098,7 @@ function kindOf(type) {
 *
 * A mutation that takes files has `formInput(schema)` as its one input, so
 * its screen and the door send it the same form: the door builds that form
-* with `toFormData`. A file it takes sits at a property of its input, or as
-* the items of a list there, since the form is flat; anything else fails the
-* boot, naming the procedure. A file it answers is a `File`.
+* with `toFormData`. A file it answers is a `File`.
 */
 function fromTrpcRouter(router, options) {
 	/**
@@ -19138,17 +19180,10 @@ function fromTrpcRouter(router, options) {
 	}
 	return catalogue(declared, skipped);
 }
-/**
-* A mutation that takes a file is sent the one form its screen sends: its
-* input is `formInput(schema)` alone, and each file sits where the flat form
-* has a part for it.
-*/
+/** A mutation that takes a file is sent the one form its screen sends: its input is `formInput(schema)` alone. */
 function formOnly(owner, inputs, schema) {
-	const positions = filePositions(schema);
-	if (positions.length === 0) return;
-	if (inputs.length !== 1 || !isFormInput(inputs[0])) throw new Error(`${owner} takes a file, so its input is formInput(schema) from koppeling/form, alone: the one form its screen and the door both send`);
-	const deep = positions.find(({ path }) => path.length !== 1);
-	if (deep !== void 0) throw new Error(`${owner} takes a file at "${deep.path.join(".")}"; a form carries a file at a property of the input, or as the items of a list there`);
+	if (!holdsFile(schema) || inputs.length === 1 && isFormInput(inputs[0])) return;
+	throw new Error(`${owner} takes a file, so its input is formInput(schema) from koppeling/form, alone: the one form its screen and the door both send`);
 }
 /**
 * `router._def.procedures`, the flat map from dotted path to procedure that
@@ -19353,7 +19388,7 @@ function summaryOf(leaves) {
 */
 function instructionsFor(glossary, directory) {
 	const outline = copy$2.outline(Array.from(directory.areas.values(), (area) => copy$2.areaLine(area.name, area.operations.length, area.summary)));
-	const carriesFiles = directory.operations.some(({ files }) => files.takes.length > 0 || files.answers);
+	const carriesFiles = directory.operations.some(({ files }) => files.carries !== "none");
 	return [
 		glossary.trim(),
 		outline,
@@ -19723,27 +19758,42 @@ function runOnce(runner, operation, input, stakes, expects) {
 * file whole before it answers it.
 */
 async function held(file, most, signal) {
-	const reader = file.bytes.getReader();
-	const cancel = () => void reader.cancel();
-	signal.addEventListener("abort", cancel, { once: true });
-	const chunks = [];
-	let length = 0;
-	try {
-		for (let chunk = await reader.read(); !chunk.done; chunk = await reader.read()) {
-			const part = chunk.value;
-			const bytes = typeof part === "string" ? new TextEncoder().encode(part) : part;
-			if (!(bytes instanceof Uint8Array)) throw new TypeError("A file answer's chunk that is neither text nor bytes");
-			length += bytes.length;
-			if (length > most) {
-				await reader.cancel();
-				throw new Error(`answered a file longer than files.maxBytes, ${most} bytes`);
-			}
-			chunks.push(bytes);
-		}
-		return new File(chunks, file.name, { type: file.type });
-	} finally {
-		signal.removeEventListener("abort", cancel);
-	}
+	const bytes = await bytesOf(file.bytes, signal, most);
+	if (bytes === void 0) throw new Error(`answered a file longer than files.maxBytes, ${most} bytes`);
+	return new File([bytes], file.name, { type: file.type });
+}
+function verdict(directory, kind, name, given) {
+	const offered = directory.byName.get(name);
+	if (offered === void 0) return {
+		verdict: "unknown",
+		sentence: unknownOperation(directory, name).text
+	};
+	const { operation, awaits } = offered;
+	if (awaits.length > 0) return {
+		verdict: "awaits",
+		scopes: awaits
+	};
+	if (operation.kind !== kind) return {
+		verdict: "otherKind",
+		kind: operation.kind
+	};
+	const input = given === void 0 ? operation.omittedInput : given;
+	const strays = strayKeys(operation.input, input);
+	if (strays.length > 0) return {
+		verdict: "strays",
+		operation,
+		sentence: copy$2.strayKeys(strays),
+		details: strays.map(({ at, unknown, allowed }) => ({
+			at,
+			unknown,
+			allowed
+		}))
+	};
+	return {
+		verdict: "runs",
+		operation,
+		input
+	};
 }
 /**
 * Runs the named operation once, as the session's person, through the tool
@@ -19765,32 +19815,20 @@ async function held(file, most, signal) {
 * answered with where its bytes go or come from (`minted`).
 */
 function call(session, tool, name, given, vervolg) {
-	const offered = session.directory.byName.get(name);
-	if (offered === void 0) return succeed$1(unknownOperation(session.directory, name));
-	const { operation, awaits } = offered;
-	if (awaits.length > 0) return succeed$1(refusal(copy$2.scopeAwaited(awaits)));
-	if (operation.kind !== tool) return succeed$1(refusal(copy$2.wrongTool(name, operation.kind)));
-	const input = given === void 0 ? operation.omittedInput : given;
+	const judged = verdict(session.directory, tool, name, given);
+	if (judged.verdict !== "runs") return refused(session, tool, name, judged);
+	const { operation, input } = judged;
 	const person = {
 		operation: name,
 		...personOf(session.claims)
 	};
-	const strays = strayKeys(operation.input, input);
-	if (strays.length) {
-		const refused = refusal(copy$2.strayKeys(strays), strays.map(({ at, unknown, allowed }) => ({
-			at,
-			unknown,
-			allowed
-		})));
-		return session.report({
-			kind: tool,
-			...person,
-			outcome: "failure"
-		}).pipe(as(refused));
+	const { files } = operation;
+	if (files.carries === "answers") return minted(session, operation, input, []);
+	if (files.carries === "takes") {
+		const carried = partsOf(files, input);
+		if ("refusal" in carried) return succeed$1(refusal(carried.refusal));
+		if (carried.parts.length > 0) return minted(session, operation, input, carried.parts);
 	}
-	const carried = carriedParts(operation, input);
-	if ("refusal" in carried) return succeed$1(refusal(carried.refusal));
-	if (operation.files.answers || carried.parts.length > 0) return minted(session, operation, input, carried.parts);
 	if (tool === "write") return runOnce(session, operation, input, WRITE, JSON_ANSWER).pipe(tap(({ outcome }) => session.report({
 		kind: "write",
 		...person,
@@ -19806,6 +19844,20 @@ function call(session, tool, name, given, vervolg) {
 	})), map$1(producedOf)));
 }
 const JSON_ANSWER = { json: true };
+/** A call the verdict refuses, answered as a tool error; one with stray keys reports a failure of its kind. */
+function refused(session, tool, name, judged) {
+	switch (judged.verdict) {
+		case "unknown": return succeed$1(refusal(judged.sentence));
+		case "awaits": return succeed$1(refusal(copy$2.scopeAwaited(judged.scopes)));
+		case "otherKind": return succeed$1(refusal(copy$2.wrongTool(name, judged.kind)));
+		case "strays": return session.report({
+			kind: tool,
+			operation: name,
+			...personOf(session.claims),
+			outcome: "failure"
+		}).pipe(as(refusal(judged.sentence, judged.details)));
+	}
+}
 /** What a run gives the tools to answer: its value whole or in pages, or a final refusal. */
 function producedOf(ran) {
 	if (ran.outcome === "value") {
@@ -19827,18 +19879,10 @@ const answered$1 = (structured) => ({
 });
 /**
 * A call that carries a file, answered without running it: a write with the
-* upload place its bytes go to, once each descriptor is one and their sizes
-* together fit the door's bound; a read with the link its file comes from.
-* The call is sealed into the place's or link's URL, whole, so a call too long
-* for a URL is refused.
+* upload place its bytes go to, once their sizes together fit the door's
+* bound; a read with the link its file comes from. The call is sealed into
+* the place's or link's URL, whole, so a call too long for a URL is refused.
 */
-/**
-* The files a call's input names by their descriptors. A write whose input
-* names none has no bytes to carry, so it runs as any write does.
-*/
-function carriedParts(operation, input) {
-	return operation.files.takes.length === 0 ? { parts: [] } : partsOf(operation.files.takes, input);
-}
 function minted(session, operation, input, parts) {
 	const { files } = session;
 	if (files === void 0) return dieMessage(`Operation "${operation.name}" carries a file, and the door's host passed no files`);
@@ -19914,7 +19958,7 @@ const spent = (status, sentence, details) => new Refusal({
 * catalogue that runs.
 */
 function fileDoor(door) {
-	const prefix = `${new URL(door.files.url).pathname.replace(/\/+$/, "")}/`;
+	const prefix = `${new URL(door.carriage.url).pathname.replace(/\/+$/, "")}/`;
 	const use = (request) => gen(function* () {
 		const path = new URL(request.url).pathname;
 		const seal = path.startsWith(prefix) ? path.slice(prefix.length) : "";
@@ -19922,7 +19966,7 @@ function fileDoor(door) {
 			status: 404,
 			sentence: copy$2.sealInvalid
 		});
-		const sealed = yield* door.seals.open(seal).pipe(mapError$1(({ expired }) => expired ? new Refusal({
+		const sealed = yield* door.carriage.seals.open(seal).pipe(mapError$1(({ expired }) => expired ? new Refusal({
 			status: 410,
 			sentence: copy$2.sealExpired
 		}) : new Refusal({
@@ -19935,7 +19979,7 @@ function fileDoor(door) {
 			sentence: copy$2.wrongMethod(method),
 			headers: { Allow: method }
 		});
-		const { actor, operation } = yield* judged(sealed);
+		const { actor, operation, input: given, files } = yield* judged(sealed);
 		const runner = {
 			actor,
 			report: door.report
@@ -19944,8 +19988,8 @@ function fileDoor(door) {
 			operation: operation.name,
 			...personOf(sealed.claims)
 		};
-		if (sealed.kind === "read") {
-			const ran = yield* runOnce(runner, operation, sealed.input, READ, { fileBytes: door.files.maxBytes });
+		if (files.carries === "answers") {
+			const ran = yield* runOnce(runner, operation, given, READ, { fileBytes: door.carriage.maxBytes });
 			yield* door.report({
 				kind: "read",
 				...person,
@@ -19953,7 +19997,7 @@ function fileDoor(door) {
 			});
 			return ran.outcome === "value" ? download(ran.value) : answered(ran);
 		}
-		const ran = yield* runOnce(runner, operation, yield* received(request, sealed, operation), WRITE, { json: true });
+		const ran = yield* runOnce(runner, operation, yield* received(request, sealed, given, files), WRITE, { json: true });
 		yield* door.report({
 			kind: "write",
 			...person,
@@ -19975,9 +20019,9 @@ function fileDoor(door) {
 		}).pipe(as(Response.json({ error: sentence }, { status: 503 })))
 	}));
 	/**
-	* The sealed call judged now: its person admitted again, and its operation
-	* offered to them with the sealed kind, carrying files as it did, and the
-	* sealed input free of keys it does not name.
+	* The sealed call judged now: its person admitted again, and the call
+	* judged by the catalogue that runs as an MCP call with that token would be
+	* (`verdict`), its operation still carrying files as the sealed kind does.
 	*/
 	const judged = (sealed) => gen(function* () {
 		const admitted = yield* door.admit(sealed.claims).pipe(mapError$1(({ cause }) => new HostFailed({
@@ -19993,35 +20037,44 @@ function fileDoor(door) {
 			status: 403,
 			sentence: admitted.signIn
 		});
-		const offered = admitted.directory.byName.get(sealed.operation);
-		if (offered === void 0) return yield* new Refusal({
-			status: 404,
-			sentence: unknownOperation(admitted.directory, sealed.operation).text
-		});
-		const { operation, awaits } = offered;
-		if (awaits.length > 0) return yield* new Refusal({
-			status: 403,
-			sentence: copy$2.scopeAwaited(awaits)
-		});
-		const carries = sealed.kind === "write" ? operation.files.takes.length > 0 : operation.files.answers;
-		if (operation.kind !== sealed.kind || !carries) return yield* new Refusal({
-			status: 409,
-			sentence: copy$2.operationChanged
-		});
-		const strays = strayKeys(operation.input, sealed.input);
-		if (strays.length > 0) return yield* new Refusal({
-			status: 422,
-			sentence: copy$2.strayKeys(strays),
-			details: strays.map(({ at, unknown, allowed }) => ({
-				at,
-				unknown,
-				allowed
-			}))
-		});
-		return {
-			actor: admitted.actor,
-			operation
-		};
+		const said = verdict(admitted.directory, sealed.kind, sealed.operation, sealed.input);
+		switch (said.verdict) {
+			case "unknown": return yield* new Refusal({
+				status: 404,
+				sentence: said.sentence
+			});
+			case "awaits": return yield* new Refusal({
+				status: 403,
+				sentence: copy$2.scopeAwaited(said.scopes)
+			});
+			case "otherKind": return yield* new Refusal({
+				status: 409,
+				sentence: copy$2.operationChanged
+			});
+			case "strays":
+				if (carried(said.operation.files, sealed.kind) === void 0) return yield* new Refusal({
+					status: 409,
+					sentence: copy$2.operationChanged
+				});
+				return yield* new Refusal({
+					status: 422,
+					sentence: said.sentence,
+					details: said.details
+				});
+			case "runs": {
+				const files = carried(said.operation.files, sealed.kind);
+				if (files === void 0) return yield* new Refusal({
+					status: 409,
+					sentence: copy$2.operationChanged
+				});
+				return {
+					actor: admitted.actor,
+					operation: said.operation,
+					input: said.input,
+					files
+				};
+			}
+		}
 	});
 	/**
 	* An upload's files, received and checked, in the sealed input: the request
@@ -20029,8 +20082,8 @@ function fileDoor(door) {
 	* then the place is claimed, then the body is read, counted and bounded in
 	* time, and its parts must be exactly the sealed ones, byte for byte.
 	*/
-	const received = (request, sealed, operation) => gen(function* () {
-		const read = partsOf(operation.files.takes, sealed.input);
+	const received = (request, sealed, given, files) => gen(function* () {
+		const read = partsOf(files, given);
 		if ("refusal" in read || read.parts.length === 0) return yield* new Refusal({
 			status: 409,
 			sentence: copy$2.operationChanged
@@ -20053,9 +20106,9 @@ function fileDoor(door) {
 			sentence: copy$2.uploadTooLarge(bound)
 		});
 		if (!(yield* tryPromise({
-			try: async () => door.files.claim(sealed.id, sealed.expires),
+			try: async () => door.carriage.claim(sealed.id, sealed.expires),
 			catch: (cause) => new HostFailed({
-				operation: operation.name,
+				operation: sealed.operation,
 				cause,
 				sentence: copy$2.claimUnreachable
 			})
@@ -20079,37 +20132,27 @@ function fileDoor(door) {
 		form.forEach((value, name) => entries.push([name, value]));
 		const arrived = yield* promise(() => matched(entries, parts));
 		if ("problems" in arrived) return yield* spent(400, copy$2.partsMismatch(parts.map(({ part }) => part), arrived.problems));
-		return filled(sealed.input, arrived.files);
+		return filled(files, given, arrived.files);
 	});
 	return (request) => runPromise(use(request));
 }
 /**
+* The operation's files if it still carries them as a call of `kind` does:
+* a write takes them, a read answers one.
+*/
+function carried(files, kind) {
+	const carries = kind === "write" ? "takes" : "answers";
+	return files.carries === carries ? files : void 0;
+}
+/**
 * The body's bytes, read until `signal` aborts: exactly `length` of them, or
 * undefined where the body is longer or shorter than that, reading no further
-* than one byte past it.
+* than the chunk that passes it.
 */
 async function bodyOf(request, length, signal) {
-	const reader = request.body?.getReader();
-	if (reader === void 0) return length === 0 ? /* @__PURE__ */ new Uint8Array(0) : void 0;
-	const cancel = () => void reader.cancel();
-	signal.addEventListener("abort", cancel, { once: true });
-	const bytes = new Uint8Array(length);
-	let at = 0;
-	try {
-		for (let chunk = await reader.read(); !chunk.done; chunk = await reader.read()) {
-			const part = chunk.value;
-			if (!(part instanceof Uint8Array)) throw new TypeError("A request body chunk that is no bytes");
-			if (at + part.length > length) {
-				await reader.cancel();
-				return;
-			}
-			bytes.set(part, at);
-			at += part.length;
-		}
-		return at === length ? bytes : void 0;
-	} finally {
-		signal.removeEventListener("abort", cancel);
-	}
+	if (request.body === null) return length === 0 ? /* @__PURE__ */ new Uint8Array(0) : void 0;
+	const bytes = await bytesOf(request.body, signal, length);
+	return bytes?.length === length ? bytes : void 0;
 }
 /**
 * The files of a form's `entries`, one per sealed part, each carrying the name and type
@@ -20132,7 +20175,7 @@ async function matched(entries, parts) {
 		else if (value.size !== part.size) problems.push(copy$2.partSize(name, value.size, part.size));
 		else if (await sha256(value) !== part.sha256) problems.push(copy$2.partSha(name));
 		else files.push({
-			at: part.at,
+			part,
 			file: new File([value], part.name, { type: part.type ?? "application/octet-stream" })
 		});
 	}
@@ -20619,7 +20662,7 @@ async function serve(request, body, server) {
 function koppeling(options) {
 	const operations = toDirectory(options.catalogue);
 	const admit = admission(operations, options.glossary, options.actorFor);
-	const files = options.files === void 0 ? void 0 : filesOf(options.files, options.resource.url);
+	const files = options.files === void 0 ? void 0 : fileCarriage(options.files, options.resource.url);
 	if (files === void 0) withoutFiles(operations);
 	const metadataUrl = getOAuthProtectedResourceMetadataUrl(new URL(options.resource.url));
 	const verify = bearerVerifier(options.identity, options.resource.url);
@@ -20653,7 +20696,7 @@ function koppeling(options) {
 			claims,
 			report,
 			pages,
-			...files === void 0 ? {} : { files: files.calls }
+			...files === void 0 ? {} : { files }
 		}, instructions)));
 	}).pipe(catchTags({
 		Unauthenticated: ({ sentence, tokenGiven }) => succeed$1(refusalResponse(401, sentence, tokenGiven ? challenge(metadataUrl, "error=\"invalid_token\"", ...errorDescription(sentence)) : challenge(metadataUrl))),
@@ -20692,8 +20735,7 @@ function koppeling(options) {
 	return {
 		handle,
 		file: files === void 0 ? () => Promise.resolve(Response.json({ error: copy$2.sealInvalid }, { status: 404 })) : fileDoor({
-			files: files.options,
-			seals: files.calls.seals,
+			carriage: files,
 			report,
 			admit
 		}),
@@ -20702,26 +20744,27 @@ function koppeling(options) {
 	};
 }
 /**
-* The door's files, from the host's `files`, checked at boot: a `url` that is
-* no absolute URL, a `maxBytes` that is no positive whole number or a
-* `secret` shorter than 32 bytes throws.
+* How the door at `door` carries files, from the host's `files`, checked at
+* boot: a `url` that is no absolute URL, a `maxBytes` that is no positive
+* whole number or a `secret` shorter than 32 bytes throws.
 */
-function filesOf(options, door) {
-	const { url, maxBytes } = options;
+function fileCarriage(options, door) {
+	const { url, maxBytes, claim } = options;
 	if (!URL.canParse(url)) throw new Error(`files.url "${url}" is no absolute URL`);
 	if (!Number.isSafeInteger(maxBytes) || maxBytes <= 0) throw new Error(`files.maxBytes is ${maxBytes}; it is a positive whole number of bytes`);
 	return {
-		options,
-		calls: {
-			maxBytes,
-			seals: seals(options, door)
-		}
+		url,
+		maxBytes,
+		claim,
+		seals: seals(options, door)
 	};
 }
 /** A door whose host passed no `files` carries none: an operation that takes or answers one fails the boot. */
 function withoutFiles(operations) {
-	const carrying = operations.operations.find(({ files }) => files.takes.length > 0 || files.answers);
-	if (carrying !== void 0) throw new Error(`Operation "${carrying.name}" ${carrying.files.answers ? "answers" : "takes"} a file, and the koppeling was given no files: pass files to koppeling()`);
+	for (const { name, files } of operations.operations) {
+		if (files.carries === "none") continue;
+		throw new Error(`Operation "${name}" ${files.carries} a file, and the koppeling was given no files: pass files to koppeling()`);
+	}
 }
 //#endregion
 //#region src/glossary.ts

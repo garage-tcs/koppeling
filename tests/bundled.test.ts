@@ -37,6 +37,16 @@ test("the built package reads a host's Effect 3 schema from another install of E
   expect(shelves?.output).toMatchObject({ type: "object", required: ["code", "quantity"] });
 });
 
+test("the built declarations carry none of the bundled Effect's, which fail a host that checks its dependencies' types", async () => {
+  // The likeliest wrong re-exports a type from a module whose declarations
+  // import Effect, which pulls Effect's own declarations into ours.
+  const declared = await Bun.file(join(ROOT, "dist", "index.d.ts")).text();
+  const imported = [...declared.matchAll(/^import .* from "([^"]+)";$/gm)].map(([, from]) => from);
+
+  expect(new Set(imported)).toEqual(new Set(["@trpc/server", "elysia", "jose"]));
+  expect(declared).not.toContain("node_modules/effect/");
+});
+
 /**
  * Runs `script` as a host program would: in a directory of its own, with the
  * built package installed as it is shipped and `effect` resolving to `effect`,

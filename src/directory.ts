@@ -121,9 +121,7 @@ export function instructionsFor(glossary: string, directory: Directory<never>): 
       copy.areaLine(area.name, area.operations.length, area.summary),
     ),
   );
-  const carriesFiles = directory.operations.some(
-    ({ files }) => files.takes.length > 0 || files.answers,
-  );
+  const carriesFiles = directory.operations.some(({ files }) => files.carries !== "none");
   return [glossary.trim(), outline, carriesFiles ? copy.files : ""].filter(Boolean).join("\n\n");
 }
 

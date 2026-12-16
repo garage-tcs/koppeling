@@ -18,8 +18,9 @@ import { challenge, errorDescription } from "./challenge";
 import { copy } from "./copy";
 import { toDirectory, type Directory } from "./directory";
 import { reporter } from "./events";
-import { fileDoor, type FilesOptions } from "./file-door";
+import { fileDoor } from "./file-door";
 import { Pages } from "./pages";
+import type { FileCarriage } from "./run";
 import { seals } from "./seal";
 import { mcpServer, refusalServer } from "./tools";
 
@@ -114,6 +115,23 @@ export type ActorDecision<Actor> =
     }
   | { readonly refusal: string }
   | { readonly signIn: string };
+
+/** What the host passes to let its door carry files. */
+export interface FilesOptions {
+  /** Where the host mounts `door.file`: each upload place and download link is this URL, a `/`, and a seal. */
+  readonly url: string;
+  /** The secret every seal's key is derived from: at least 32 bytes, shared by every serving slot. */
+  readonly secret: string;
+  /** The most bytes the host holds in memory for one call: one upload's files together, or one file answered. */
+  readonly maxBytes: number;
+  /**
+   * Claims an upload place's id, once: `true` the first time an id is seen,
+   * `false` ever after, on whichever instance; `expires` is when the id may
+   * be forgotten. A host backs it with its own database, such as an insert a
+   * unique key refuses the second time.
+   */
+  readonly claim: (id: string, expires: Date) => boolean | Promise<boolean>;
+}
 
 export interface KoppelingOptions<Actor> {
   readonly catalogue: Catalogue<Actor>;
@@ -303,7 +321,7 @@ export function koppeling<Actor>(options: KoppelingOptions<Actor>): Koppeling {
   const operations = toDirectory(options.catalogue);
   const admit = admission(operations, options.glossary, options.actorFor);
   const files =
-    options.files === undefined ? undefined : filesOf(options.files, options.resource.url);
+    options.files === undefined ? undefined : fileCarriage(options.files, options.resource.url);
   if (files === undefined) withoutFiles(operations);
   const metadataUrl = getOAuthProtectedResourceMetadataUrl(new URL(options.resource.url));
   const verify = bearerVerifier(options.identity, options.resource.url);
@@ -340,7 +358,7 @@ export function koppeling<Actor>(options: KoppelingOptions<Actor>): Koppeling {
               claims,
               report,
               pages,
-              ...(files === undefined ? {} : { files: files.calls }),
+              ...(files === undefined ? {} : { files }),
             },
             instructions,
           ),
@@ -409,33 +427,31 @@ export function koppeling<Actor>(options: KoppelingOptions<Actor>): Koppeling {
   const file =
     files === undefined
       ? () => Promise.resolve(Response.json({ error: copy.sealInvalid }, { status: 404 }))
-      : fileDoor({ files: files.options, seals: files.calls.seals, report, admit });
+      : fileDoor({ carriage: files, report, admit });
 
   return { handle, file, metadata, report: boot };
 }
 
 /**
- * The door's files, from the host's `files`, checked at boot: a `url` that is
- * no absolute URL, a `maxBytes` that is no positive whole number or a
- * `secret` shorter than 32 bytes throws.
+ * How the door at `door` carries files, from the host's `files`, checked at
+ * boot: a `url` that is no absolute URL, a `maxBytes` that is no positive
+ * whole number or a `secret` shorter than 32 bytes throws.
  */
-function filesOf(options: FilesOptions, door: string) {
-  const { url, maxBytes } = options;
+function fileCarriage(options: FilesOptions, door: string): FileCarriage {
+  const { url, maxBytes, claim } = options;
   if (!URL.canParse(url)) throw new Error(`files.url "${url}" is no absolute URL`);
   if (!Number.isSafeInteger(maxBytes) || maxBytes <= 0) {
     throw new Error(`files.maxBytes is ${maxBytes}; it is a positive whole number of bytes`);
   }
-  return { options, calls: { maxBytes, seals: seals(options, door) } };
+  return { url, maxBytes, claim, seals: seals(options, door) };
 }
 
 /** A door whose host passed no `files` carries none: an operation that takes or answers one fails the boot. */
 function withoutFiles(operations: Directory<never>): void {
-  const carrying = operations.operations.find(
-    ({ files }) => files.takes.length > 0 || files.answers,
-  );
-  if (carrying !== undefined) {
+  for (const { name, files } of operations.operations) {
+    if (files.carries === "none") continue;
     throw new Error(
-      `Operation "${carrying.name}" ${carrying.files.answers ? "answers" : "takes"} a file, and the koppeling was given no files: pass files to koppeling()`,
+      `Operation "${name}" ${files.carries} a file, and the koppeling was given no files: pass files to koppeling()`,
     );
   }
 }

@@ -60,7 +60,11 @@ export function formInput<Output>(schema: StandardSchemaV1<unknown, Output>): Fo
   };
 }
 
-/** Whether `value` is a parser {@link formInput} made, in this bundle or another. */
+/**
+ * Whether `value` is a parser {@link formInput} made, in this bundle or another.
+ * Internal to koppeling: exported for the door's own bundle, which imports this
+ * file, and no screen builds on it.
+ */
 // oxlint-disable-next-line anti-slop/no-unknown-parameters -- a program's parser, in whichever schema language
 export function isFormInput(value: unknown): value is FormInput<unknown> {
   if (typeof value !== "object" || value === null || !("schema" in value)) return false;
@@ -111,7 +115,8 @@ export function toFormData(input: Fields): FormData {
  * character, which a client's multipart writer escapes or passes on in ways a
  * server's parser does not read back (Bun 1.4.4 reads `"` as `%22`, a line
  * break as `%0D%0A`, ends a name at NUL, and loses one that ends in `\`). A
- * parser drops a part named "".
+ * parser drops a part named "". Internal to koppeling: exported for the door's
+ * own bundle, which imports this file, and no screen builds on it.
  */
 // oxlint-disable-next-line no-control-regex -- control characters are what it refuses
 export const namesPart = (key: string): boolean => key !== "" && !/[."\\\x00-\x1F\x7F]/.test(key);

@@ -112,13 +112,14 @@ describe("a catalogue refuses each file shape the door cannot carry", () => {
     const write = operations.find(({ kind }) => kind === "write");
     const read = operations.find(({ kind }) => kind === "read");
     expect(write?.files).toEqual({
-      takes: [
-        { path: ["scan"], many: false },
-        { path: ["photos"], many: true },
+      carries: "takes",
+      form: [],
+      positions: [
+        { key: "scan", many: false },
+        { key: "photos", many: true },
       ],
-      answers: false,
     });
-    expect(read?.files).toEqual({ takes: [], answers: true });
+    expect(read?.files).toEqual({ carries: "answers" });
   });
 });
 
@@ -143,16 +144,41 @@ describe("an adapter refuses a file its program's own client could not send", ()
         .mutation(() => null),
     });
     expect(() => fromRouter(router)).toThrow(
-      'tRPC procedure "upload" takes a file at "order.scan"; a form carries a file at a property of the input',
+      'Operation "upload" takes a file at input.properties.order.properties.scan, where the door carries none: a file sits at a property of input, or as the items of a list property there',
     );
   });
 
-  test("an Elysia route with a file below the top level of its body", () => {
-    const app = new Elysia().post("/documents", () => null, {
-      body: t.Object({ order: t.Object({ scan: t.File() }) }),
-    });
-    expect(() => fromElysia(app, { credential, mount: "" })).toThrow(
-      "takes a file at body.order.scan; a form is flat",
+  test.each([
+    [
+      "below the top level of its body",
+      () =>
+        new Elysia().post("/documents", () => null, {
+          body: t.Object({ order: t.Object({ scan: t.File() }) }),
+        }),
+      'Operation "documents.post" takes a file at input.properties.body.properties.order.properties.scan',
+    ],
+    [
+      "in its query",
+      () => new Elysia().post("/documents", () => null, { query: t.Object({ scan: t.File() }) }),
+      'Operation "documents.post" takes a file at input.properties.query.properties.scan',
+    ],
+    [
+      "in its params",
+      () =>
+        new Elysia().post("/documents/:scan", () => null, {
+          params: t.Object({ scan: t.File() }),
+        }),
+      'Operation "documents.scan.post" takes a file at input.properties.params.properties.scan',
+    ],
+    [
+      "as its whole body",
+      () => new Elysia().post("/documents", () => null, { body: t.File() }),
+      'Operation "documents.post" takes a file at input.properties.body',
+    ],
+  ] as const)("an Elysia route with a file %s", (_, app, at) => {
+    // Each of these booted and handed out an upload place no use could deliver.
+    expect(() => fromElysia(app(), { credential, mount: "" })).toThrow(
+      `${at}, where the door carries none: a file sits at a property of input.body, or as the items of a list property there`,
     );
   });
 

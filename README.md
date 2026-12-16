@@ -163,8 +163,10 @@ The types: `Catalogue<Actor>`, `Operation<Actor>`, `Kind` (`"read" | "write"`),
 `Json`, `JsonObject`, `JsonSchema`.
 An `Operation` carries, beside its name, area, kind, description, hints,
 schemas and `run`, its `omittedInput`: what it runs with when a call leaves
-its input out (see below), and its `files`: the positions it takes a file at
-and whether it answers one.
+its input out (see below), and its `files`: `{ carries: "none" }`,
+`{ carries: "takes", form, positions }` (where its form sits in its input, and
+each position as `{ key, many }`, a list of files where `many`), or
+`{ carries: "answers" }`.
 
 ## What an agent sees
 
@@ -348,26 +350,44 @@ schema annotated with it, such as
 Effect 4 has no measured way to write one (`annotate({ jsonSchema })` comes out
 as `{}`), so an Effect 4 program declares its files in zod or TypeBox.
 
-- A write takes files at a property of its input object, or as the items of a
-  list property there: of the input for tRPC, of the body for Elysia.
+- A write takes files at a property of its form, or as the items of a list
+  property there. A tRPC procedure's form is its input; an Elysia route's is
+  its body.
 - A read answers one file as its whole declared output.
 - Each of these fails the boot, naming the operation: a read that takes a
   file, a write that answers one, an operation that does both, an output with
-  a file beside JSON, a file anywhere else in an input (inside a list of
-  objects, or as the whole input), a file under a key that is empty or holds a
-  `.`, a `"`, a `\` or a control character (no part's name carries it), an Elysia file below
-  the top of the body, a tRPC file below the top of its input, an Elysia field
-  beside a file whose schema takes neither text nor an object (declare it
-  `t.Numeric`, `t.BooleanString`, `t.ArrayString` or `t.ObjectString`, since
-  form fields arrive as text), a tRPC mutation that takes a file and whose
-  input is not `formInput(schema)` alone, and any file operation in a
-  koppeling given no `files`.
+  a file beside JSON, a file anywhere but at a property of the form (below
+  one, inside a list of objects, as the whole form, or in an Elysia route's
+  query or params), a file under a key that is empty or holds a `.`, a `"`, a
+  `\` or a control character (no part's name carries it), an Elysia field
+  beside a file whose schema takes neither text nor an object (see below), a
+  tRPC mutation that takes a file and whose input is not `formInput(schema)`
+  alone, and any file operation in a koppeling given no `files`.
 - An answered `File` or `Blob` that the output does not declare is a failure,
   as is a declared file longer than `files.maxBytes`.
 - An Elysia route that answers a file sets its own `Content-Disposition`
   (`attachment; filename*=UTF-8''<name>`): Elysia sends a `File` with no name,
   and the door takes the name from that header and the type from
   `Content-Type`.
+
+An Elysia route whose body takes a file is sent its body as a browser's form
+sends it, and reads what a browser's form of those fields would give it:
+
+- A file is a file part, and a list of files one part per file, each sent
+  with the sealed name and type. The route receives what a browser's upload
+  of that name gives it: Bun 1.4.4's multipart parser, which it reads its body
+  with, takes the type from the name's extension alone (none for a name
+  without one) and turns a `"` in the name into `%22`.
+- A text field is its text. Elysia reads a text that is the JSON of an object
+  or a list as that object or list, so a text field given such a value is
+  refused by the route.
+- A field given `null` is left out, since a form has no null: an optional
+  field arrives absent, and a required one is refused by the route.
+- A number or a boolean given for a text field arrives as its text (`"5"`,
+  `"true"`), and any other value as its JSON text. Elysia 1.4.30 turns no
+  form text into a number, a boolean or a list, so a field beside a file whose
+  schema takes neither text nor an object fails the boot: declare it
+  `t.Numeric`, `t.BooleanString`, `t.ArrayString` or `t.ObjectString`.
 
 `describe` shows each file position as a descriptor, the object an agent fills
 in for each file, and the server's instructions gain one paragraph on how files
@@ -397,9 +417,11 @@ travel:
    longer than the sealed files with 2 048 bytes for each part. Then it claims
    the place through `files.claim`, once ever. It reads the body, at most
    120 seconds, checks that the parts are exactly the sealed ones by length and
-   SHA-256, runs the write once with real `File`s carrying the sealed name and
-   type (`application/octet-stream` where none was given), reports the write
-   event, and answers `200 { result }`.
+   SHA-256, runs the write once with real `File`s, reports the write event,
+   and answers `200 { result }`. A tRPC procedure receives each file with the
+   sealed name and type (`application/octet-stream` where none was given); an
+   Elysia route receives the name and type a browser's upload of that name
+   would give it (see above).
 
 ### Download
 
@@ -472,10 +494,9 @@ file that has no part: below the input's own keys, in a list beside other
 values, or under a key that is empty or holds a `.`, a `"`, a `\` or a control
 character.
 
-Bun 1.4.4's multipart parser, which an Elysia route reads its body with, takes
-a file's type from its name's extension alone and keeps a name's `"` as `%22`,
-so an Elysia route receives the type and name a browser's upload would give it,
-not always the sealed ones.
+The entry also exports `isFormInput` and `namesPart`, which are internal: the
+door's own bundle imports them from this file, and a screen does not build on
+them.
 
 ## Sign-in
 
