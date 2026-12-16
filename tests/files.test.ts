@@ -112,12 +112,13 @@ function scenarios<Actor>(program: Program<Actor>) {
           })),
         ),
       );
-      expect(door.store.received).toEqual([]);
+      expect(door.store.reached).toEqual([]);
       expect(door.events).toEqual([]);
 
       const answer = await json(await door.door.file(await posted(place.url, form())));
 
       expect(answer).toEqual({ status: 200, body: { result: { documentId: 7000 } } });
+      expect(door.store.reached).toHaveLength(1);
       const [kept] = door.store.received;
       expect(kept?.orderId).toBe(1001);
       expect(await kept?.scan.text()).toBe(await scan.text());
@@ -143,6 +144,7 @@ function scenarios<Actor>(program: Program<Actor>) {
       await client.close();
 
       expect(link.method).toBe("GET");
+      expect(door.store.reached).toEqual([]);
       expect(door.events).toEqual([]);
 
       const first = await door.door.file(new Request(link.url));
@@ -157,6 +159,7 @@ function scenarios<Actor>(program: Program<Actor>) {
         "content-security-policy": "sandbox",
       });
       expect(second.status).toBe(200);
+      expect(door.store.reached).toHaveLength(2);
       expect(door.events).toEqual([
         { kind: "read", operation: program.scan, ...person, outcome: "value" },
         { kind: "read", operation: program.scan, ...person, outcome: "value" },

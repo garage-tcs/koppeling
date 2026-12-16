@@ -159,6 +159,9 @@ export const credential = (actor: ApiActor) => ({ "x-api-key": actor.key });
  */
 export function documentsApp(store: Documents) {
   return new Elysia({ prefix: "/api/v1/documents" })
+    .onRequest(({ request }) => {
+      store.reached.push(new URL(request.url).pathname);
+    })
     .onBeforeHandle(({ headers, status }) =>
       headers["x-api-key"] === API_KEY ? undefined : status(401, "Unauthorized"),
     )

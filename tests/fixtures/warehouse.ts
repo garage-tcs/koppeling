@@ -382,8 +382,12 @@ const FileField = Schema.instanceOf(File).annotations({
  * does not declare.
  */
 export function documentsRouter(store: Documents) {
+  const procedure = t.procedure.use(({ path, next }) => {
+    store.reached.push(path);
+    return next();
+  });
   const documents = t.router({
-    upload: t.procedure
+    upload: procedure
       .meta({
         description:
           "Legt de scan van een pakbon vast bij een order, met foto's ernaast.\nGevolg: de order heeft een document.",
@@ -407,7 +411,7 @@ export function documentsRouter(store: Documents) {
         }
         return kept;
       }),
-    scan: t.procedure
+    scan: procedure
       .meta({ description: "De scan van een document, als bestand." })
       .input(input(Schema.Struct({ documentId: Schema.Int })))
       .output(Schema.standardSchemaV1(FileField))
@@ -418,7 +422,7 @@ export function documentsRouter(store: Documents) {
         }
         return scan;
       }),
-    raw: t.procedure
+    raw: procedure
       .meta({ description: "De scan van een document, zonder dat de uitvoer een bestand heet." })
       .input(input(Schema.Struct({ documentId: Schema.Int })))
       .query(({ input: { documentId } }) => scanOf(store, documentId) ?? null),

@@ -13,17 +13,20 @@ export interface StoredDocument {
 }
 
 /**
- * What a program keeps, every input its documents' operations ran with, in
- * order, and a latch that opens once a keeping stalls.
+ * What a program keeps, every request that reached its documents'
+ * operations, before their validation, every input they ran with, in order,
+ * and a latch that opens once a keeping stalls.
  */
 export interface Documents {
   readonly saved: Map<number, StoredDocument>;
+  readonly reached: string[];
   readonly received: StoredDocument[];
   readonly stalled: ReturnType<typeof Promise.withResolvers<void>>;
 }
 
 export const documents = (): Documents => ({
   saved: new Map(),
+  reached: [],
   received: [],
   stalled: Promise.withResolvers<void>(),
 });
