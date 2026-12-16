@@ -1,5 +1,6 @@
+import { isFormInput, namesPart, toFormData } from "./form.js";
 import { DEFAULT_MAX_REQUEST_BODY_SIZE, McpServer, WebStandardStreamableHTTPServerTransport, createMcpHandler, fromJsonSchema, getOAuthProtectedResourceMetadataUrl, isLegacyRequest, isSpecType, readRequestBody } from "@modelcontextprotocol/server";
-import { createRemoteJWKSet, errors, jwtVerify } from "jose";
+import { EncryptJWT, base64url, createRemoteJWKSet, errors, jwtDecrypt, jwtVerify } from "jose";
 //#region src/json.ts
 function isJsonObject(value) {
 	return typeof value === "object" && value !== null && !isJsonArray(value);
@@ -142,7 +143,7 @@ function close$1(schema, part) {
 const closeAny = (child, part) => isJsonObject(child) ? close$1(child, part) : child;
 /** Whether a schema names an object's keys, itself or through a combination's parts. */
 function namesKeys(schema) {
-	return isJsonObject(schema["properties"]) || COMBINATORS.some((key) => partsOf(schema, key).some(namesKeys));
+	return isJsonObject(schema["properties"]) || COMBINATORS.some((key) => partsOf$1(schema, key).some(namesKeys));
 }
 /** Whether the schema says itself which keys beyond its own an object may carry. */
 function declaresOpenness(schema) {
@@ -153,9 +154,9 @@ function declaresOpenness(schema) {
 * part that is open, or an alternative that takes anything at all.
 */
 function hasOpenPart(schema) {
-	return COMBINATORS.some((key) => partsOf(schema, key).some((part) => isOpen(part) || key !== "allOf" && Object.keys(part).every((name) => ANNOTATIONS.has(name))));
+	return COMBINATORS.some((key) => partsOf$1(schema, key).some((part) => isOpen(part) || key !== "allOf" && Object.keys(part).every((name) => ANNOTATIONS.has(name))));
 }
-function partsOf(schema, key) {
+function partsOf$1(schema, key) {
 	const parts = schema[key];
 	return isJsonArray(parts) ? parts.filter(isJsonObject) : [];
 }
@@ -247,7 +248,7 @@ function expand$1(met, seen = /* @__PURE__ */ new Set()) {
 		schema: met.schema,
 		scope
 	};
-	const parts = COMBINATORS.flatMap((key) => partsOf(met.schema, key)).map((schema) => ({
+	const parts = COMBINATORS.flatMap((key) => partsOf$1(met.schema, key)).map((schema) => ({
 		schema,
 		scope
 	}));
@@ -378,8 +379,241 @@ const copy$2 = {
 	bodyTooLarge: (limit) => `De vraag is groter dan ${limit / 1048576} MiB en is daarom niet gelezen. Er is niets uitgevoerd.`,
 	bodyUnreadable: "De vraag kon niet helemaal worden gelezen. Er is niets uitgevoerd.",
 	keysUnreachable: "De inlog kan nu niet worden gecontroleerd. Probeer het later opnieuw.",
-	personUnreachable: "De inlog is gecontroleerd, maar wie je bent kan nu niet worden opgezocht. Probeer het later opnieuw."
+	personUnreachable: "De inlog is gecontroleerd, maar wie je bent kan nu niet worden opgezocht. Probeer het later opnieuw.",
+	files: "Bestanden. Een invoerveld dat een bestand is, vul je met { name, size, sha256, type }: de bestandsnaam, het aantal bytes, de sha256 van de bytes in kleine hexadecimale letters, en het mediatype als je het weet. Een write met bestanden voert dan nog niets uit en antwoordt een uploadplek: stuur de bytes daarheen. Een read waarvan de uitvoer een bestand is, antwoordt een downloadlink: haal de bytes daar op. Bytes gaan nooit in een vraag aan deze koppeling mee.",
+	descriptor: "Een bestand: geef name, size (bytes), sha256 (kleine hexadecimale letters) en, als je het weet, type. De bytes stuur je daarna naar de uploadplek die write antwoordt.",
+	descriptorFields: {
+		whole: "het moet een object zijn met name, size, sha256 en eventueel type",
+		name: "name moet een niet-lege tekst zijn",
+		size: "size moet een geheel getal van 0 of meer zijn",
+		sha256: "sha256 moet 64 hexadecimale tekens in kleine letters zijn",
+		type: "type moet een tekst zijn"
+	},
+	badDescriptor: (part, problem) => `Het bestand bij "${part}" klopt niet: ${problem}. Er is niets uitgevoerd.`,
+	notADescriptorList: (position) => `"${position}" moet een lijst van bestanden zijn, elk met name, size, sha256 en eventueel type. Er is niets uitgevoerd.`,
+	filesTooLarge: (total, most) => `De bestanden zijn samen ${total} bytes; deze koppeling neemt per write hooguit ${most} bytes aan. Er is niets uitgevoerd.`,
+	fileCallTooLong: "De invoer naast de bestanden is te lang voor een vraag met bestanden. Maak die invoer korter; er is niets uitgevoerd.",
+	uploadPlace: (host, expires) => `Er is nog niets gewijzigd. Stuur de bestanden vóór ${expires} met één POST van multipart/form-data naar url, één deel per bestand met de naam uit parts; pas dan wordt de write uitgevoerd, één keer, en het antwoord daarop is de uitkomst. Kun je zelf geen webverzoek doen, laat de persoon dan ${host} toestaan in de instellingen van de agent, of het in het scherm van het programma doen.`,
+	downloadLink: (host, expires) => `Haal het bestand vóór ${expires} op met een GET van url; elke GET voert de read opnieuw uit. Kun je zelf geen webverzoek doen, laat de persoon dan ${host} toestaan in de instellingen van de agent, of het bestand in het scherm van het programma openen.`,
+	sealInvalid: "Deze link is ongeldig. Vraag met read of write een nieuwe aan.",
+	sealExpired: "Deze link is verlopen. Vraag met read of write een nieuwe aan.",
+	wrongMethod: (method) => `Deze link neemt alleen een ${method} aan.`,
+	notMultipart: "Stuur de bestanden als multipart/form-data, één deel per bestand. Er is niets uitgevoerd; de uploadplek kan nog worden gebruikt.",
+	lengthRequired: "Het verzoek mist een Content-Length. Er is niets uitgevoerd; de uploadplek kan nog worden gebruikt.",
+	uploadTooLarge: (bound) => `Het verzoek is groter dan de ${bound} bytes die deze bestanden met hun delen innemen. Er is niets uitgevoerd; de uploadplek kan nog worden gebruikt.`,
+	alreadyUsed: "Deze uploadplek is al gebruikt; of de write toen is uitgevoerd, is van hier niet te zien. Controleer dat met een read voordat je met write een nieuwe uploadplek vraagt.",
+	uploadSpent: "Er is niets uitgevoerd en deze uploadplek is gebruikt: vraag met write een nieuwe aan.",
+	receiveTimedOut: "De bestanden kwamen niet binnen de tijd binnen.",
+	bodyNotLength: "Het verzoek is niet precies zo lang als zijn Content-Length.",
+	uploadUnreadable: "Het verzoek kon niet helemaal worden gelezen.",
+	claimUnreachable: "De uploadplek kan nu niet worden vastgelegd; er is niets uitgevoerd. Probeer het later opnieuw.",
+	operationChanged: "Deze operatie is veranderd sinds de link werd gemaakt; er is niets uitgevoerd. Lees haar opnieuw met describe en vraag met read of write een nieuwe link aan.",
+	bodyUnparsable: "Het verzoek is geen leesbare multipart/form-data.",
+	partsMismatch: (expected, problems) => `De delen kloppen niet met de uploadplek: ${problems.join("; ")}. Verwacht is precies één deel per bestand: ${quoted(expected)}, elk met de bytes waarvan size en sha256 bij write zijn opgegeven.`,
+	partUnknown: (part) => `"${part}" hoort er niet bij`,
+	partMissing: (part) => `"${part}" ontbreekt`,
+	partTwice: (part) => `"${part}" kwam meer dan eens`,
+	partNotFile: (part) => `"${part}" kwam zonder bestandsnaam, dus niet als bestand`,
+	partSize: (part, size, sealed) => `"${part}" is ${size} bytes in plaats van ${sealed}`,
+	partSha: (part) => `"${part}" heeft een andere sha256 dan opgegeven`
 };
+//#endregion
+//#region src/files.ts
+/** An object of {@link Input}, not a list and not a file. */
+function isRecord$1(value) {
+	return typeof value === "object" && value !== null && !Array.isArray(value) && !(value instanceof File);
+}
+/** A list of {@link Input}. */
+const isList$1 = (value) => Array.isArray(value);
+/**
+* The one fact that makes a value a file: JSON Schema's binary string, as
+* TypeBox's `t.File()`, zod 4's `z.file()` and an Effect schema annotated
+* `{ type: "string", format: "binary" }` all write it.
+*/
+const isFileSchema = (schema) => isJsonObject(schema) && schema["type"] === "string" && schema["format"] === "binary";
+const SHA256 = /^[0-9a-f]{64}$/;
+/** The schema `describe` shows at a file position, with the program's own description first. */
+function descriptorSchema(position) {
+	const own = position["description"];
+	return {
+		type: "object",
+		description: [typeof own === "string" ? own : "", copy$2.descriptor].filter(Boolean).join(" "),
+		properties: {
+			name: {
+				type: "string",
+				minLength: 1
+			},
+			size: {
+				type: "integer",
+				minimum: 0
+			},
+			sha256: {
+				type: "string",
+				pattern: SHA256.source
+			},
+			type: { type: "string" }
+		},
+		required: [
+			"name",
+			"size",
+			"sha256"
+		],
+		additionalProperties: false
+	};
+}
+/**
+* The file positions of an input schema, found along its objects' properties
+* (an `allOf` part's included, as a procedure with several inputs writes
+* them): a property whose schema is a file, or a list whose items are. Each
+* position's file schema is returned beside it, to tell it from a file
+* anywhere else.
+*/
+function positionsOf(schema, path = []) {
+	const found = [];
+	const parts = schema["allOf"];
+	for (const part of isJsonArray(parts) ? parts.filter(isJsonObject) : []) found.push(...positionsOf(part, path));
+	const properties = schema["properties"];
+	for (const [key, child] of Object.entries(isJsonObject(properties) ? properties : {})) {
+		if (!isJsonObject(child)) continue;
+		const items = child["items"];
+		if (isFileSchema(child)) found.push({
+			position: {
+				path: [...path, key],
+				many: false
+			},
+			file: child
+		});
+		else if (child["type"] === "array" && isJsonObject(items) && isFileSchema(items)) found.push({
+			position: {
+				path: [...path, key],
+				many: true
+			},
+			file: items
+		});
+		else found.push(...positionsOf(child, [...path, key]));
+	}
+	return found;
+}
+/** The file positions of an input schema, as {@link filesOf} finds them. */
+const filePositions = (schema) => positionsOf(schema).map(({ position }) => position);
+/** Where in `schema` a file sits, as `input.a.items`, for every file schema in it. */
+function filesIn(schema, at) {
+	if (isJsonArray(schema)) return schema.flatMap((item, index) => filesIn(item, `${at}[${index}]`));
+	if (!isJsonObject(schema)) return [];
+	if (isFileSchema(schema)) return [{
+		at,
+		file: schema
+	}];
+	return Object.entries(schema).flatMap(([key, child]) => filesIn(child, `${at}.${key}`));
+}
+/**
+* What `operation` does with files, read from its input and output schemas,
+* and its input as `describe` shows it: each file position a descriptor.
+* Every shape the door cannot carry throws, naming the operation: a read that
+* takes a file, a write that answers one, an operation that does both, an
+* output that mixes a file with JSON, and a file anywhere but at a position,
+* or at a position under a key no part's name carries.
+*/
+function filesOf$1(operation, input, output) {
+	const owner = `Operation "${operation.name}"`;
+	const found = positionsOf(input);
+	const answers = isFileSchema(output);
+	const takes = found.map(({ position }) => position);
+	if (takes.length > 0 && answers) throw new Error(`${owner} both takes and answers a file`);
+	if (takes.length > 0 && operation.kind === "read") throw new Error(`${owner} is a read that takes a file; only a write takes files`);
+	if (answers && operation.kind === "write") throw new Error(`${owner} is a write that answers a file; only a read answers one`);
+	if (output !== void 0 && !answers && filesIn(output, "output").length > 0) throw new Error(`${owner} answers a file beside JSON at ${filesIn(output, "output").map(({ at }) => at).join(", ")}; a file is an output whole`);
+	const placed = new Set(found.map(({ file }) => file));
+	const elsewhere = filesIn(input, "input").filter(({ file }) => !placed.has(file));
+	if (elsewhere.length > 0) throw new Error(`${owner} takes a file at ${elsewhere.map(({ at }) => at).join(", ")}, where the door carries none: a file sits at a property of an object, or as the items of a list there`);
+	const unnamed = takes.find(({ path }) => !path.every(namesPart));
+	if (unnamed !== void 0) throw new Error(`${owner} takes a file at ${JSON.stringify(unnamed.path)}, under a key no part's name carries: it is empty, or holds a ".", a quote, a backslash or a control character`);
+	return {
+		files: {
+			takes,
+			answers
+		},
+		shown: takes.length > 0 ? withDescriptors(input, placed) : input
+	};
+}
+/** `schema` with each of `files` replaced by the descriptor an agent gives in its place. */
+function withDescriptors(schema, files) {
+	const replace = (value) => {
+		if (isJsonArray(value)) return value.map(replace);
+		if (!isJsonObject(value)) return value;
+		if (files.has(value)) return descriptorSchema(value);
+		return Object.fromEntries(Object.entries(value).map(([key, child]) => [key, replace(child)]));
+	};
+	const shown = replace(schema);
+	if (!isJsonObject(shown)) throw new Error("A schema replaced into no object");
+	return shown;
+}
+/** The value at `path` in `input`, or undefined where any step is missing. */
+function valueAt(input, path) {
+	let value = input;
+	for (const key of path) value = isRecord$1(value) ? value[key] : void 0;
+	return value;
+}
+/**
+* The parts an upload of `input` comes in, one per descriptor at each of
+* `positions`, or the sentence that names the first descriptor that is not
+* one. A position left out takes no part.
+*/
+function partsOf(positions, input) {
+	const parts = [];
+	for (const { path, many } of positions) {
+		const given = valueAt(input, path);
+		if (given === void 0) continue;
+		if (!many) {
+			const read = descriptor(path, given);
+			if ("refusal" in read) return read;
+			parts.push(read);
+			continue;
+		}
+		if (!isList$1(given)) return { refusal: copy$2.notADescriptorList(path.join(".")) };
+		for (const [index, item] of given.entries()) {
+			const read = descriptor([...path, index], item);
+			if ("refusal" in read) return read;
+			parts.push(read);
+		}
+	}
+	return { parts };
+}
+function descriptor(at, given) {
+	const part = at.join(".");
+	const bad = (field) => ({ refusal: copy$2.badDescriptor(part, copy$2.descriptorFields[field]) });
+	if (!isRecord$1(given)) return bad("whole");
+	const { name, size, sha256, type } = given;
+	if (typeof name !== "string" || name === "") return bad("name");
+	if (typeof size !== "number" || !Number.isSafeInteger(size) || size < 0) return bad("size");
+	if (typeof sha256 !== "string" || !SHA256.test(sha256)) return bad("sha256");
+	if (type !== void 0 && typeof type !== "string") return bad("type");
+	return {
+		at,
+		part,
+		name,
+		size,
+		sha256,
+		...type === void 0 ? {} : { type }
+	};
+}
+/** `input` with each of `arrived`'s files in place of the descriptor at its part's place. */
+function filled(input, arrived) {
+	let value = input;
+	for (const { at, file } of arrived) value = withFileAt(value, at, file);
+	return value;
+}
+/** `value` with `file` at `at`, which {@link partsOf} read from that same value. */
+function withFileAt(value, at, file) {
+	const [step, ...rest] = at;
+	if (step === void 0) return file;
+	if (typeof step === "number" && isList$1(value)) return value.map((item, index) => index === step ? withFileAt(item, rest, file) : item);
+	if (typeof step === "string" && isRecord$1(value)) return {
+		...value,
+		[step]: withFileAt(value[step], rest, file)
+	};
+	throw new Error(`A part's place ${at.join(".")} is not in the input it was read from`);
+}
 //#endregion
 //#region src/catalogue.ts
 const META_KEYS = /* @__PURE__ */ new Set([
@@ -416,10 +650,11 @@ const NAME = /^[A-Za-z0-9_-]+(?:\.[A-Za-z0-9_-]+)*$/;
 const MAX_NAME_LENGTH = 128;
 const byName = (left, right) => left.name < right.name ? -1 : left.name > right.name ? 1 : 0;
 /**
-* The catalogue of `declared`, in name order. A name or area outside MCP's
-* characters, or a name two operations share, throws, naming it: each is a
-* program the door would otherwise offer wrongly, and the boot is where a host
-* can fix it.
+* The catalogue of `declared`, in name order, each operation's file positions
+* shown as descriptors. A name or area outside MCP's characters, a name two
+* operations share, or a file in a shape the door cannot carry throws, naming
+* it: each is a program the door would otherwise offer wrongly, and the boot
+* is where a host can fix it.
 */
 function catalogue(declared, skipped) {
 	const seen = /* @__PURE__ */ new Set();
@@ -439,11 +674,16 @@ function catalogue(declared, skipped) {
 		return UNDESCRIBED;
 	};
 	return {
-		operations: declared.map((operation) => ({
-			...operation,
-			input: closed(schemaOf(operation.name, "input", operation.input)),
-			output: operation.output === void 0 ? void 0 : schemaOf(operation.name, "output", operation.output)
-		})).toSorted(byName),
+		operations: declared.map((operation) => {
+			const output = operation.output === void 0 ? void 0 : schemaOf(operation.name, "output", operation.output);
+			const { files, shown } = filesOf$1(operation, schemaOf(operation.name, "input", operation.input), output);
+			return {
+				...operation,
+				input: closed(shown),
+				output,
+				files
+			};
+		}).toSorted(byName),
 		skipped: skipped.toSorted(byName),
 		undescribed: undescribed.toSorted(byName)
 	};
@@ -9619,7 +9859,7 @@ const capture = (obj, span) => {
 	return obj;
 };
 const die$1 = (defect) => isObject(defect) && !(spanSymbol in defect) ? withFiberRuntime((fiber) => failCause$1(die$2(capture(defect, currentSpanFromFiber(fiber))))) : failCause$1(die$2(defect));
-const dieMessage = (message) => failCauseSync(() => die$2(new RuntimeException(message)));
+const dieMessage$1 = (message) => failCauseSync(() => die$2(new RuntimeException(message)));
 const either$1 = (self) => matchEffect(self, {
 	onFailure: (e) => succeed$3(left(e)),
 	onSuccess: (a) => succeed$3(right(a))
@@ -9724,7 +9964,7 @@ const onExit$1 = /*#__PURE__*/ dual(2, (self, cleanup) => uninterruptibleMask$1(
 	},
 	onSuccess: (success) => {
 		const result = exitSucceed$1(success);
-		return zipRight(cleanup(result), result);
+		return zipRight$1(cleanup(result), result);
 	}
 })));
 const onInterrupt = /*#__PURE__*/ dual(2, (self, cleanup) => onExit$1(self, exitMatch({
@@ -9799,7 +10039,7 @@ const yieldNow$2 = (options) => {
 };
 const zip = /*#__PURE__*/ dual(2, (self, that) => flatMap$3(self, (a) => map$2(that, (b) => [a, b])));
 const zipLeft = /*#__PURE__*/ dual(2, (self, that) => flatMap$3(self, (a) => as$1(that, a)));
-const zipRight = /*#__PURE__*/ dual(2, (self, that) => flatMap$3(self, () => that));
+const zipRight$1 = /*#__PURE__*/ dual(2, (self, that) => flatMap$3(self, () => that));
 const interruptFiber = (self) => flatMap$3(fiberId, (fiberId) => pipe(self, interruptAsFiber(fiberId)));
 const interruptAsFiber = /*#__PURE__*/ dual(2, (self, fiberId) => flatMap$3(self.interruptAsFork(fiberId), () => self.await));
 /** @internal */
@@ -11022,6 +11262,8 @@ const sleep$2 = (duration) => {
 const defaultServicesWith = (f) => withFiberRuntime((fiber) => f(fiber.currentDefaultServices));
 /** @internal */
 const clockWith = (f) => defaultServicesWith((services) => f(services.unsafeMap.get(clockTag.key)));
+/** @internal */
+const currentTimeMillis$1 = /*#__PURE__*/ clockWith((clock) => clock.currentTimeMillis);
 //#endregion
 //#region node_modules/effect/dist/esm/Clock.js
 /**
@@ -11029,6 +11271,11 @@ const clockWith = (f) => defaultServicesWith((services) => f(services.unsafeMap.
 * @category constructors
 */
 const sleep$1 = sleep$2;
+/**
+* @since 2.0.0
+* @category constructors
+*/
+const currentTimeMillis = currentTimeMillis$1;
 //#endregion
 //#region node_modules/effect/dist/esm/internal/fiberRefs.js
 /** @internal */
@@ -14448,7 +14695,7 @@ var FiberRuntime = class extends Class {
 					return op._op === "Success" || op._op === "Failure" ? op : exitFailCause$1(die$2(op));
 				}
 			} catch (e) {
-				if (cur !== YieldedOp && !hasProperty(cur, "_op") || !(cur._op in this)) cur = dieMessage(`Not a valid effect: ${toStringUnknown(cur)}`);
+				if (cur !== YieldedOp && !hasProperty(cur, "_op") || !(cur._op in this)) cur = dieMessage$1(`Not a valid effect: ${toStringUnknown(cur)}`);
 				else if (isInterruptedException(e)) cur = exitFailCause$1(sequential$2(die$2(e), interrupt(none$2)));
 				else cur = die$1(e);
 			}
@@ -14481,6 +14728,65 @@ const tracerLogger = /*#__PURE__*/ globalValue(/*#__PURE__*/ Symbol.for("effect/
 }));
 /** @internal */
 const currentLoggers = /*#__PURE__*/ globalValue(/*#__PURE__*/ Symbol.for("effect/FiberRef/currentLoggers"), () => fiberRefUnsafeMakeHashSet(make$16(defaultLogger, tracerLogger)));
+const allResolveInput = (input) => {
+	if (Array.isArray(input) || isIterable(input)) return [input, none$4()];
+	const keys = Object.keys(input);
+	const size = keys.length;
+	return [keys.map((k) => input[k]), some((values) => {
+		const res = {};
+		for (let i = 0; i < size; i++) res[keys[i]] = values[i];
+		return res;
+	})];
+};
+const allValidate = (effects, reconcile, options) => {
+	const eitherEffects = [];
+	for (const effect of effects) eitherEffects.push(either$1(effect));
+	return flatMap$3(forEach$1(eitherEffects, identity, {
+		concurrency: options?.concurrency,
+		batching: options?.batching,
+		concurrentFinalizers: options?.concurrentFinalizers
+	}), (eithers) => {
+		const none = none$4();
+		const size = eithers.length;
+		const errors = new Array(size);
+		const successes = new Array(size);
+		let errored = false;
+		for (let i = 0; i < size; i++) {
+			const either = eithers[i];
+			if (either._tag === "Left") {
+				errors[i] = some(either.left);
+				errored = true;
+			} else {
+				successes[i] = either.right;
+				errors[i] = none;
+			}
+		}
+		if (errored) return reconcile._tag === "Some" ? fail$2(reconcile.value(errors)) : fail$2(errors);
+		else if (options?.discard) return void_$1;
+		return reconcile._tag === "Some" ? succeed$3(reconcile.value(successes)) : succeed$3(successes);
+	});
+};
+const allEither = (effects, reconcile, options) => {
+	const eitherEffects = [];
+	for (const effect of effects) eitherEffects.push(either$1(effect));
+	if (options?.discard) return forEach$1(eitherEffects, identity, {
+		concurrency: options?.concurrency,
+		batching: options?.batching,
+		discard: true,
+		concurrentFinalizers: options?.concurrentFinalizers
+	});
+	return map$2(forEach$1(eitherEffects, identity, {
+		concurrency: options?.concurrency,
+		batching: options?.batching,
+		concurrentFinalizers: options?.concurrentFinalizers
+	}), (eithers) => reconcile._tag === "Some" ? reconcile.value(eithers) : eithers);
+};
+const all = (arg, options) => {
+	const [effects, reconcile] = allResolveInput(arg);
+	if (options?.mode === "validate") return allValidate(effects, reconcile, options);
+	else if (options?.mode === "either") return allEither(effects, reconcile, options);
+	return options?.discard !== true && reconcile._tag === "Some" ? map$2(forEach$1(effects, identity, options), reconcile.value) : forEach$1(effects, identity, options);
+};
 const forEach$1 = /*#__PURE__*/ dual((args) => isIterable(args[0]), (self, f, options) => withFiberRuntime((r) => {
 	const isRequestBatchingEnabled = options?.batching === true || options?.batching === "inherit" && r.getFiberRef(currentRequestBatching);
 	if (options?.discard) return match(options.concurrency, () => finalizersMaskInternal(sequential, options?.concurrentFinalizers)((restore) => isRequestBatchingEnabled ? forEachConcurrentDiscard(self, (a, i) => restore(f(a, i)), true, false, 1) : forEachSequentialDiscard(self, (a, i) => restore(f(a, i)))), () => finalizersMaskInternal(parallel, options?.concurrentFinalizers)((restore) => forEachConcurrentDiscard(self, (a, i) => restore(f(a, i)), isRequestBatchingEnabled, false)), (n) => finalizersMaskInternal(parallelN(n), options?.concurrentFinalizers)((restore) => forEachConcurrentDiscard(self, (a, i) => restore(f(a, i)), isRequestBatchingEnabled, false, n)));
@@ -14490,7 +14796,7 @@ const forEachParUnbounded = (self, f, batching) => suspend$1(() => {
 	const as = fromIterable$6(self);
 	const array = new Array(as.length);
 	const fn = (a, i) => flatMap$3(f(a, i), (b) => sync$1(() => array[i] = b));
-	return zipRight(forEachConcurrentDiscard(as, fn, batching, false), succeed$3(array));
+	return zipRight$1(forEachConcurrentDiscard(as, fn, batching, false), succeed$3(array));
 });
 /** @internal */
 const forEachConcurrentDiscard = (self, f, batching, processAll, n) => uninterruptibleMask$1((restore) => transplant((graft) => withFiberRuntime((parent) => {
@@ -14617,7 +14923,7 @@ const forEachParN = (self, n, f, batching) => suspend$1(() => {
 	const as = fromIterable$6(self);
 	const array = new Array(as.length);
 	const fn = (a, i) => map$2(f(a, i), (b) => array[i] = b);
-	return zipRight(forEachConcurrentDiscard(as, fn, batching, false, n), succeed$3(array));
+	return zipRight$1(forEachConcurrentDiscard(as, fn, batching, false, n), succeed$3(array));
 });
 const forkDaemon = (self) => forkWithScopeOverride(self, globalScope);
 /** @internal */
@@ -14684,6 +14990,17 @@ const sequentialFinalizers = (self) => contextWithEffect((context) => match$3(ge
 		}
 	}
 }));
+/** @internal */
+const zipRightOptions = /*#__PURE__*/ dual((args) => isEffect$1(args[1]), (self, that, options) => {
+	if (options?.concurrent !== true && (options?.batching === void 0 || options.batching === false)) return zipRight$1(self, that);
+	return zipWithOptions(self, that, (_, b) => b, options);
+});
+/** @internal */
+const zipWithOptions = /*#__PURE__*/ dual((args) => isEffect$1(args[1]), (self, that, f, options) => map$2(all([self, that], {
+	concurrency: options?.concurrent ? 2 : 1,
+	batching: options?.batching,
+	concurrentFinalizers: options?.concurrentFinalizers
+}), ([a, a2]) => f(a, a2)));
 /** @internal */
 const scopeTag = /*#__PURE__*/ GenericTag("effect/Scope");
 const scopeUnsafeAddFinalizer = (scope, fin) => {
@@ -14919,7 +15236,7 @@ const unsafeFork = /*#__PURE__*/ makeDual((runtime, self, options) => {
 	if (options?.updateRefs) fiberRefs = options.updateRefs(fiberRefs, fiberId);
 	const fiberRuntime = new FiberRuntime(fiberId, fiberRefs, runtime.runtimeFlags);
 	let effect = self;
-	if (options?.scope) effect = flatMap$3(fork(options.scope, sequential$1), (closeableScope) => zipRight(scopeAddFinalizer(closeableScope, fiberIdWith((id) => equals$2(id, fiberRuntime.id()) ? void_$1 : interruptAsFiber(fiberRuntime, id))), onExit$1(self, (exit) => close(closeableScope, exit))));
+	if (options?.scope) effect = flatMap$3(fork(options.scope, sequential$1), (closeableScope) => zipRight$1(scopeAddFinalizer(closeableScope, fiberIdWith((id) => equals$2(id, fiberRuntime.id()) ? void_$1 : interruptAsFiber(fiberRuntime, id))), onExit$1(self, (exit) => close(closeableScope, exit))));
 	const supervisor = fiberRuntime.currentSupervisor;
 	if (supervisor !== none) {
 		supervisor.onStart(runtime.context, effect, none$4(), fiberRuntime);
@@ -15243,6 +15560,52 @@ const forEach = forEach$1;
 * @category Creating Effects
 */
 const fail$1 = fail$2;
+/**
+* Creates an effect that terminates a fiber with a `RuntimeException`
+* containing the specified message.
+*
+* **Details**
+*
+* This function is used to signal a defect, representing a critical and
+* unexpected error in the code. When invoked, it produces an effect that
+* terminates the fiber with a `RuntimeException` carrying the given message.
+*
+* The resulting effect has an error channel of type `never`, indicating it does
+* not handle or recover from the error.
+*
+* **When to Use**
+*
+* Use this function when you want to terminate a fiber due to an unrecoverable
+* defect and include a clear explanation in the message.
+*
+* **Example** (Terminating on Division by Zero with a Specified Message)
+*
+* ```ts
+* import { Effect } from "effect"
+*
+* const divide = (a: number, b: number) =>
+*   b === 0
+*     ? Effect.dieMessage("Cannot divide by zero")
+*     : Effect.succeed(a / b)
+*
+* //      ┌─── Effect<number, never, never>
+* //      ▼
+* const program = divide(1, 0)
+*
+* Effect.runPromise(program).catch(console.error)
+* // Output:
+* // (FiberFailure) RuntimeException: Cannot divide by zero
+* //   ...stack trace...
+* ```
+*
+* @see {@link die} for a variant that throws a specified error.
+* @see {@link dieSync} for a variant that throws a specified error, evaluated
+* lazily.
+*
+* @since 2.0.0
+* @category Creating Effects
+*/
+const dieMessage = dieMessage$1;
 /**
 * Provides a way to write effectful code using generator functions, simplifying
 * control flow and error handling.
@@ -16297,6 +16660,57 @@ const runPromise = unsafeRunPromiseEffect;
 * @category Running Effects
 */
 const runSync = unsafeRunSyncEffect;
+/**
+* Executes two effects sequentially, returning the result of the second effect
+* while ignoring the result of the first.
+*
+* **Details**
+*
+* This function allows you to run two effects in sequence, keeping the result
+* of the second effect and discarding the result of the first. By default, the
+* two effects are executed sequentially. If you need them to run concurrently,
+* you can pass the `{ concurrent: true }` option.
+*
+* The first effect will always be executed, even though its result is ignored.
+* This makes it useful for scenarios where the first effect is needed for its
+* side effects, but only the result of the second effect is important.
+*
+* **When to Use**
+*
+* Use this function when you are only interested in the result of the second
+* effect but still need to run the first effect for its side effects, such as
+* initialization or setup tasks.
+*
+* **Example**
+*
+* ```ts
+* import { Effect } from "effect"
+*
+* const task1 = Effect.succeed(1).pipe(
+*   Effect.delay("200 millis"),
+*   Effect.tap(Effect.log("task1 done"))
+* )
+* const task2 = Effect.succeed("hello").pipe(
+*   Effect.delay("100 millis"),
+*   Effect.tap(Effect.log("task2 done"))
+* )
+*
+* const program = Effect.zipRight(task1, task2)
+*
+* Effect.runPromise(program).then(console.log)
+* // Output:
+* // timestamp=... level=INFO fiber=#0 message="task1 done"
+* // timestamp=... level=INFO fiber=#0 message="task2 done"
+* // hello
+* ```
+*
+* @see {@link zipLeft} for a version that returns the result of the first
+* effect.
+*
+* @since 2.0.0
+* @category Zipping
+*/
+const zipRight = zipRightOptions;
 //#endregion
 //#region node_modules/effect/dist/esm/ParseResult.js
 /**
@@ -17879,8 +18293,13 @@ function describeSchema(schema, owner, side) {
 	const { $schema: _dialect, ...shown } = converted;
 	return { schema: shown };
 }
-/** The schema in JSON Schema, or `undefined` when it is in no language the door reads. */
+/**
+* The schema in JSON Schema, or `undefined` when it is in no language the door
+* reads. A `formInput` is described by the schema it validates its decoded
+* form with, since the form's fields are that schema's.
+*/
 function convert(schema, side) {
+	if (isFormInput(schema)) return convert(schema.schema, side);
 	if (isSchema(schema)) return toJson(make$1(side === "input" ? definedPart(schema) : typeSchema(schema)));
 	if (typeof schema !== "object" && typeof schema !== "function" || schema === null) return;
 	if (TYPEBOX_KIND in schema) return toJson(schema);
@@ -18136,6 +18555,44 @@ function fieldNames(schema) {
 	return [...new Set(properties(schema).map(([name]) => name))];
 }
 //#endregion
+//#region src/disposition.ts
+/**
+* A file's name in `Content-Disposition` (RFC 6266): written as an ASCII
+* `filename` and, where the name is more than that, a UTF-8 `filename*`
+* (RFC 8187), so a name with a quote, a line break or any other character
+* neither breaks the header nor adds one; and read back from either.
+*/
+/** RFC 8187's attr-char: what `filename*` carries unescaped. */
+const ATTR_CHAR = /[A-Za-z0-9!#$&+\-.^_`|~]/;
+/** What a quoted `filename` may hold as it is: printable ASCII but `"` and `\`. */
+const QUOTABLE = /[\x20\x21\x23-\x5B\x5D-\x7E]/;
+/** `Content-Disposition: attachment` naming `name`; without a name where it is empty. */
+function attachment(name) {
+	if (name === "") return "attachment";
+	const ascii = Array.from(name, (character) => QUOTABLE.test(character) ? character : "_").join("");
+	const plain = `attachment; filename="${ascii}"`;
+	return ascii === name ? plain : `${plain}; filename*=UTF-8''${extended(name)}`;
+}
+function extended(name) {
+	return Array.from(new TextEncoder().encode(name), (byte) => {
+		const character = String.fromCharCode(byte);
+		return byte < 128 && ATTR_CHAR.test(character) ? character : `%${byte.toString(16).toUpperCase().padStart(2, "0")}`;
+	}).join("");
+}
+/**
+* The file name a `Content-Disposition` header gives: its UTF-8 `filename*`
+* where it has one, else its `filename`; an empty name where it gives none.
+*/
+function filenameOf(header) {
+	if (header === null) return "";
+	const star = /;\s*filename\*\s*=\s*UTF-8'[^']*'([^;\s]+)/i.exec(header)?.[1];
+	if (star !== void 0) try {
+		return decodeURIComponent(star);
+	} catch {}
+	const plain = /;\s*filename\s*=\s*(?:"((?:[^"\\]|\\.)*)"|([^;\s]+))/i.exec(header);
+	return plain?.[1]?.replaceAll(/\\(.)/g, "$1") ?? plain?.[2] ?? "";
+}
+//#endregion
 //#region src/adapters/elysia.ts
 const PARTS = [
 	"params",
@@ -18201,6 +18658,10 @@ function fromElysia(app, options) {
 		const schemas = new Map(PARTS.map((part) => [part, partSchema(app, hooks, part, owner)]));
 		schemas.set("params", schemas.get("params") ?? pathParameters(segments));
 		const own = ownStore(app, route.method, route.path, owner);
+		const body = schemas.get("body");
+		const output = responseSchema(app, hooks, owner);
+		const form = body !== void 0 && "schema" in body && takesForm(owner, body.schema);
+		const answersFile = output !== void 0 && "schema" in output && isFileSchema(output.schema);
 		declared.push({
 			name,
 			area: options.area?.(named) ?? firstSegment(name),
@@ -18209,13 +18670,15 @@ function fromElysia(app, options) {
 			...hints(method, meta),
 			input: inputSchema(schemas, carriesBody(method)),
 			omittedInput: {},
-			output: responseSchema(app, hooks, owner),
+			output,
 			run: (actor, input, signal) => request(app, {
 				app,
 				method,
 				path: route.path,
 				own,
-				headers: options.credential(actor)
+				headers: options.credential(actor),
+				form,
+				answersFile
 			}, input, signal)
 		});
 	}
@@ -18411,21 +18874,34 @@ function ownStore(app, method, path, owner) {
 	return store;
 }
 async function request(app, target, input, signal) {
-	if (!isJsonObject(input)) return { refusal: copy$2.inputNotObject };
+	if (!isRecord$1(input)) return { refusal: copy$2.inputNotObject };
 	const url = urlOf(target, input["params"], input["query"]);
 	if ("refusal" in url) return url;
 	const headers = new Headers(target.headers);
 	const body = input["body"];
-	const sendsBody = body !== void 0 && carriesBody(target.method);
-	if (sendsBody) headers.set("content-type", "application/json");
-	const response = await app.handle(new Request(url.href, {
+	const sent = body === void 0 || !carriesBody(target.method) ? void 0 : target.form && isRecord$1(body) ? formOf(body) : JSON.stringify(body);
+	if (typeof sent === "string") headers.set("content-type", "application/json");
+	return outcomeOf(await app.handle(new Request(url.href, {
 		method: target.method,
 		headers,
 		signal,
-		...sendsBody ? { body: JSON.stringify(body) } : {}
-	}));
+		...sent === void 0 ? {} : { body: sent }
+	})), target, signal);
+}
+/**
+* What a route's response says. The program has been reached by now. A 5xx is
+* the program failing, and its body can carry a stack or a database's words,
+* so it is a failure the door answers with its own sentence; so is an answer
+* that cannot be read. A 4xx is the program's refusal and goes back as it is.
+*/
+async function outcomeOf(response, target, signal) {
 	try {
-		const text = await bodyOf(response, signal);
+		if (response.ok && (target.answersFile || response.headers.get("accept-ranges") === "bytes")) return { file: {
+			name: filenameOf(response.headers.get("content-disposition")),
+			type: response.headers.get("content-type") ?? "",
+			bytes: response.body ?? new Blob([]).stream()
+		} };
+		const text = await bodyOf$1(response, signal);
 		if (response.status >= 500) return { failed: /* @__PURE__ */ new Error(`HTTP ${response.status}: ${text}`) };
 		const json = response.headers.get("content-type")?.includes("json") === true;
 		if (!response.ok) {
@@ -18452,7 +18928,7 @@ function parsedOrNothing(text) {
 	}
 }
 /** A response's body, read until `signal` aborts, which cancels a stream that never ends. */
-async function bodyOf(response, signal) {
+async function bodyOf$1(response, signal) {
 	const reader = response.body?.getReader();
 	if (reader === void 0) return "";
 	const cancel = () => void reader.cancel();
@@ -18472,7 +18948,7 @@ async function bodyOf(response, signal) {
 	}
 }
 function urlOf(target, params, query) {
-	const given = isJsonObject(params) ? params : {};
+	const given = isRecord$1(params) ? params : {};
 	const values = /* @__PURE__ */ new Map();
 	for (const segment of target.path.split("/")) {
 		if (!segment.startsWith(":")) continue;
@@ -18489,7 +18965,7 @@ function urlOf(target, params, query) {
 	const path = pathOf(target.path, (name) => values.get(name));
 	if (target.own !== void 0 && reached(target.app, target.method, path) !== target.own) return { refusal: copy$2.routedElsewhere(culprits(target, values)) };
 	const search = new URLSearchParams();
-	for (const [key, value] of Object.entries(isJsonObject(query) ? query : {})) for (const item of isJsonArray(value) ? value : [value]) search.append(key, textOf(item));
+	for (const [key, value] of Object.entries(isRecord$1(query) ? query : {})) for (const item of isList$1(value) ? value : [value]) search.append(key, textOf(item));
 	const queryString = search.size ? `?${search.toString()}` : "";
 	return { href: `${ORIGIN}${path}${queryString}` };
 }
@@ -18513,6 +18989,47 @@ function culprits(target, values) {
 function textOf(value) {
 	return typeof value === "string" ? value : JSON.stringify(value);
 }
+/** A body as a browser's form sends it: files as files, text as itself, anything else as JSON. */
+function formOf(body) {
+	const form = new FormData();
+	for (const [key, value] of Object.entries(body)) {
+		const files = isList$1(value) ? value.flatMap((item) => item instanceof File ? [item] : []) : [];
+		if (value instanceof File) form.append(key, value);
+		else if (isList$1(value) && files.length > 0 && files.length === value.length) for (const file of files) form.append(key, file);
+		else form.append(key, typeof value === "string" ? value : JSON.stringify(value));
+	}
+	return form;
+}
+/**
+* Whether a route's body takes a file, and so goes to it as a form. A form is
+* flat, so a file sits at a property of the body, or as the items of a list
+* there; and every field beside it comes as text, which Elysia 1.4.30 turns
+* into no number, boolean or list (only an object's JSON it reads), so a
+* field whose schema takes neither text nor an object fails the boot, naming
+* the route and the type that reads it from text.
+*/
+function takesForm(owner, body) {
+	const positions = filePositions(body);
+	if (positions.length === 0) return false;
+	const deep = positions.find(({ path }) => path.length !== 1);
+	if (deep !== void 0) throw new Error(`${owner} takes a file at body.${deep.path.join(".")}; a form is flat, so a file sits at a property of the body, or as the items of a list there`);
+	const files = new Set(positions.map(({ path }) => path.join(".")));
+	for (const [name, schema] of properties(body)) {
+		if (files.has(name) || takesTextOrObject(schema)) continue;
+		throw new Error(`${owner}: body.${name} sits beside a file, so it comes as form text, which Elysia turns into no number, boolean or list; declare it t.Numeric, t.BooleanString, t.ArrayString or t.ObjectString`);
+	}
+	return true;
+}
+/** Whether a schema takes a string or an object: by its type, or by any alternative it offers. */
+function takesTextOrObject(schema) {
+	const type = schema["type"];
+	if (typeof type === "string") return type === "string" || type === "object";
+	if (isJsonArray(type)) return type.includes("string") || type.includes("object");
+	const alternatives = [schema["anyOf"], schema["oneOf"]].flatMap((parts) => isJsonArray(parts) ? parts.filter(isJsonObject) : []);
+	const all = schema["allOf"];
+	if (isJsonArray(all)) return all.filter(isJsonObject).every(takesTextOrObject);
+	return alternatives.length === 0 || alternatives.some(takesTextOrObject);
+}
 function field(value, key) {
 	if (typeof value !== "object" || value === null || !(key in value)) return void 0;
 	return Object.getOwnPropertyDescriptor(value, key)?.value;
@@ -18535,6 +19052,12 @@ function kindOf(type) {
 * destroys nor repeats anything, unless `meta.koppeling` says otherwise.
 * Subscriptions and the procedures the program withholds from the door
 * (`meta.koppeling: false`) are skipped and named in the boot report.
+*
+* A mutation that takes files has `formInput(schema)` as its one input, so
+* its screen and the door send it the same form: the door builds that form
+* with `toFormData`. A file it takes sits at a property of its input, or as
+* the items of a list there, since the form is flat; anything else fails the
+* boot, naming the procedure. A file it answers is a `File`.
 */
 function fromTrpcRouter(router, options) {
 	/**
@@ -18542,7 +19065,8 @@ function fromTrpcRouter(router, options) {
 	* for a router of unknown shape, so the path is walked by property access,
 	* the one question it answers.
 	*/
-	const run = async (actor, path, parsers, input, signal) => {
+	const run = async (actor, path, parsers, given, signal) => {
+		const input = isFormInput(parsers[0]) && isRecord$1(given) ? toFormData(given) : given;
 		const issues = await inputIssues(parsers, input);
 		const [first] = issues;
 		if (first !== void 0) {
@@ -18557,7 +19081,14 @@ function fromTrpcRouter(router, options) {
 		for (const segment of path.split(".")) target = Object(target)[segment];
 		if (typeof target !== "function") throw new Error(`The tRPC caller has no procedure at "${path}"`);
 		try {
-			return { value: toJson(await target(input)) };
+			const answer = await target(input);
+			if (answer instanceof File) return { file: {
+				name: answer.name,
+				type: answer.type,
+				bytes: answer.stream()
+			} };
+			if (answer instanceof Blob) return { failed: /* @__PURE__ */ new Error("answered a Blob, which carries no file name; a file answer is a File") };
+			return { value: toJson(answer) };
 		} catch (error) {
 			if (!isRefusal(error)) return { failed: error };
 			const details = detailsOf(error.cause);
@@ -18588,6 +19119,7 @@ function fromTrpcRouter(router, options) {
 			continue;
 		}
 		const described = allOf(definition.inputs.map((parser) => describeSchema(parser, owner, "input"))) ?? NO_INPUT;
+		if (kind === "write" && "schema" in described) formOnly(owner, definition.inputs, described.schema);
 		const omittable = definition.inputs.length === 0 || definition.inputs.every((parser) => acceptsOmitted(parser));
 		const write = kind === "write";
 		const written = meta.description ?? definition.description;
@@ -18606,6 +19138,18 @@ function fromTrpcRouter(router, options) {
 		});
 	}
 	return catalogue(declared, skipped);
+}
+/**
+* A mutation that takes a file is sent the one form its screen sends: its
+* input is `formInput(schema)` alone, and each file sits where the flat form
+* has a part for it.
+*/
+function formOnly(owner, inputs, schema) {
+	const positions = filePositions(schema);
+	if (positions.length === 0) return;
+	if (inputs.length !== 1 || !isFormInput(inputs[0])) throw new Error(`${owner} takes a file, so its input is formInput(schema) from koppeling/form, alone: the one form its screen and the door both send`);
+	const deep = positions.find(({ path }) => path.length !== 1);
+	if (deep !== void 0) throw new Error(`${owner} takes a file at "${deep.path.join(".")}"; a form carries a file at a property of the input, or as the items of a list there`);
 }
 /**
 * `router._def.procedures`, the flat map from dotted path to procedure that
@@ -18696,57 +19240,6 @@ function detailsOf(cause) {
 /** The narrowing every read of a tRPC internal goes through. */
 function hasKey(value, key) {
 	return (typeof value === "object" || typeof value === "function") && value !== null && key in value;
-}
-//#endregion
-//#region src/auth.ts
-var Unauthenticated = class extends TaggedError("Unauthenticated") {};
-var KeysUnreachable = class extends TaggedError("KeysUnreachable") {};
-/**
-* jose's codes for a key set it could not fetch or read, as opposed to a token
-* it refused; anything that is not a jose error at all is the key set failing
-* to load: the fetch, or a host's own `keys`.
-*/
-const KEYS_FAILED = /* @__PURE__ */ new Set([
-	"ERR_JWKS_TIMEOUT",
-	"ERR_JWKS_INVALID",
-	"ERR_JOSE_GENERIC"
-]);
-const BEARER = /^Bearer\s+(\S+)\s*$/i;
-/**
-* How long after one fetch of the key set the next may happen. The portal
-* signs with a new key the moment it rotates, so a token with an unknown key
-* id is refused for at most this long after a rotation, and such tokens can
-* make the door ask the portal at most once in this long (jose's default, 30
-* seconds, refused valid tokens for half a minute).
-*/
-const REFETCH_COOLDOWN_MS = 5e3;
-/**
-* Verifies a request's bearer as a JWT from `identity` for `audience`: its
-* signature against the host's `keys`, or else the provider's key set (cached,
-* and fetched again for a key id it has not seen), its `iss`, its `aud`,
-* `nbf`, and that it carries an `exp` and a `sub`: a token that never expires,
-* or names no person, is not one the portal signs.
-*/
-function bearerVerifier(identity, audience) {
-	const keys = identity.keys ?? createRemoteJWKSet(new URL(identity.jwksUrl ?? `${identity.issuer.replace(/\/+$/, "")}/.well-known/jwks.json`), { cooldownDuration: REFETCH_COOLDOWN_MS });
-	return (request) => {
-		const token = BEARER.exec(request.headers.get("authorization") ?? "")?.[1];
-		if (token === void 0) return fail$1(new Unauthenticated({
-			sentence: copy$2.noBearer,
-			tokenGiven: false
-		}));
-		return tryPromise({
-			try: () => jwtVerify(token, keys, {
-				issuer: identity.issuer,
-				audience,
-				requiredClaims: ["exp", "sub"]
-			}),
-			catch: (cause) => !(cause instanceof errors.JOSEError) || KEYS_FAILED.has(cause.code) ? new KeysUnreachable({ cause }) : new Unauthenticated({
-				sentence: copy$2.badBearer,
-				tokenGiven: true
-			})
-		}).pipe(map$1(({ payload }) => payload));
-	};
 }
 //#endregion
 //#region src/challenge.ts
@@ -18855,10 +19348,18 @@ function summaryOf(leaves) {
 	const rest = leaves.length - AREA_LINE_NAMES;
 	return rest > 0 ? `${shown} en ${rest} meer` : shown;
 }
-/** The server's instructions: the host's glossary, then the outline of every area. */
+/**
+* The server's instructions: the host's glossary, then the outline of every
+* area, then, where any operation carries a file, how a file travels.
+*/
 function instructionsFor(glossary, directory) {
 	const outline = copy$2.outline(Array.from(directory.areas.values(), (area) => copy$2.areaLine(area.name, area.operations.length, area.summary)));
-	return [glossary.trim(), outline].filter(Boolean).join("\n\n");
+	const carriesFiles = directory.operations.some(({ files }) => files.takes.length > 0 || files.answers);
+	return [
+		glossary.trim(),
+		outline,
+		carriesFiles ? copy$2.files : ""
+	].filter(Boolean).join("\n\n");
 }
 /**
 * The names a person most likely meant by a name no operation has: those that
@@ -18873,6 +19374,99 @@ function neighbours(directory, name) {
 		if (near.length > 0) return near.map((operation) => operation.name);
 	}
 	return [];
+}
+//#endregion
+//#region src/admission.ts
+/**
+* The host's `actorFor`, or its `allows`, failed: the token verified, but its
+* person could not be looked up.
+*/
+var PersonUnreachable = class extends TaggedError("PersonUnreachable") {};
+/**
+* How the door admits a token's claims, asked through the host's `actorFor`
+* and `allows` each time: by an MCP request, and by a use of an upload place
+* or download link, judged as an MCP request with that token at that moment.
+*/
+function admission(operations, glossary, actorFor) {
+	const instructions = instructionsFor(glossary, operations);
+	/** The part of the door a person may use, and its outline; the whole door without `allows`. */
+	const personal = (allows) => {
+		if (allows === void 0) return {
+			directory: operations,
+			instructions
+		};
+		const directory = admitted(operations, allows);
+		return {
+			directory,
+			instructions: instructionsFor(glossary, directory)
+		};
+	};
+	return (claims) => gen(function* () {
+		const decision = yield* tryPromise({
+			try: async () => actorFor(claims),
+			catch: (cause) => new PersonUnreachable({ cause })
+		});
+		if ("refusal" in decision || "signIn" in decision) return decision;
+		const part = yield* try_({
+			try: () => personal(decision.allows),
+			catch: (cause) => new PersonUnreachable({ cause })
+		});
+		return {
+			actor: decision.actor,
+			...part
+		};
+	});
+}
+//#endregion
+//#region src/auth.ts
+var Unauthenticated = class extends TaggedError("Unauthenticated") {};
+var KeysUnreachable = class extends TaggedError("KeysUnreachable") {};
+/**
+* jose's codes for a key set it could not fetch or read, as opposed to a token
+* it refused; anything that is not a jose error at all is the key set failing
+* to load: the fetch, or a host's own `keys`.
+*/
+const KEYS_FAILED = /* @__PURE__ */ new Set([
+	"ERR_JWKS_TIMEOUT",
+	"ERR_JWKS_INVALID",
+	"ERR_JOSE_GENERIC"
+]);
+const BEARER = /^Bearer\s+(\S+)\s*$/i;
+/**
+* How long after one fetch of the key set the next may happen. The portal
+* signs with a new key the moment it rotates, so a token with an unknown key
+* id is refused for at most this long after a rotation, and such tokens can
+* make the door ask the portal at most once in this long (jose's default, 30
+* seconds, refused valid tokens for half a minute).
+*/
+const REFETCH_COOLDOWN_MS = 5e3;
+/**
+* Verifies a request's bearer as a JWT from `identity` for `audience`: its
+* signature against the host's `keys`, or else the provider's key set (cached,
+* and fetched again for a key id it has not seen), its `iss`, its `aud`,
+* `nbf`, and that it carries an `exp` and a `sub`: a token that never expires,
+* or names no person, is not one the portal signs.
+*/
+function bearerVerifier(identity, audience) {
+	const keys = identity.keys ?? createRemoteJWKSet(new URL(identity.jwksUrl ?? `${identity.issuer.replace(/\/+$/, "")}/.well-known/jwks.json`), { cooldownDuration: REFETCH_COOLDOWN_MS });
+	return (request) => {
+		const token = BEARER.exec(request.headers.get("authorization") ?? "")?.[1];
+		if (token === void 0) return fail$1(new Unauthenticated({
+			sentence: copy$2.noBearer,
+			tokenGiven: false
+		}));
+		return tryPromise({
+			try: () => jwtVerify(token, keys, {
+				issuer: identity.issuer,
+				audience,
+				requiredClaims: ["exp", "sub"]
+			}),
+			catch: (cause) => !(cause instanceof errors.JOSEError) || KEYS_FAILED.has(cause.code) ? new KeysUnreachable({ cause }) : new Unauthenticated({
+				sentence: copy$2.badBearer,
+				tokenGiven: true
+			})
+		}).pipe(map$1(({ payload }) => payload));
+	};
 }
 //#endregion
 //#region src/events.ts
@@ -18968,7 +19562,7 @@ function pageKey(sub, tool, name, args) {
 		sub,
 		tool,
 		name,
-		canonical(args)
+		canonical$1(args)
 	]);
 }
 /**
@@ -19045,10 +19639,10 @@ function fingerprint(text) {
 	});
 }
 /** JSON with every object's keys in order, so the same input always makes the same key. */
-function canonical(value) {
+function canonical$1(value) {
 	if (value === void 0 || value === null || typeof value !== "object") return value ?? null;
-	if (isJsonArray(value)) return value.map((item) => canonical(item));
-	return Object.fromEntries(Object.keys(value).toSorted().map((key) => [key, canonical(value[key])]));
+	if (isJsonArray(value)) return value.map((item) => canonical$1(item));
+	return Object.fromEntries(Object.keys(value).toSorted().map((key) => [key, canonical$1(value[key])]));
 }
 //#endregion
 //#region src/run.ts
@@ -19073,12 +19667,85 @@ const WRITE = {
 	failedOnceReached: copy$2.writeUncertain,
 	timedOut: copy$2.writeTimedOut
 };
-const settled = (outcome, final) => ({
-	outcome,
-	produced: { final }
-});
 var NotReached = class extends TaggedError("NotReached") {};
 var TimedOut = class extends TaggedError("TimedOut") {};
+/** A run that reached the program and then failed: what it threw, or what it answered wrongly. */
+var FailedOnceReached = class extends TaggedError("FailedOnceReached") {};
+function runOnce(runner, operation, input, stakes, expects) {
+	const failed = (cause, reached) => runner.report({
+		kind: "failure",
+		operation: operation.name,
+		cause
+	}).pipe(as(reached ? {
+		outcome: stakes.uncertain,
+		sentence: stakes.failedOnceReached
+	} : {
+		outcome: "failure",
+		sentence: copy$2.internalError
+	}));
+	const answered = (outcome) => {
+		if ("refusal" in outcome) return succeed$1({
+			outcome: "refusal",
+			refusal: outcome.refusal,
+			...outcome.details === void 0 ? {} : { details: outcome.details }
+		});
+		if ("failed" in outcome) return fail$1(new FailedOnceReached({ cause: outcome.failed }));
+		if ("value" in outcome) return "json" in expects ? succeed$1({
+			outcome: "value",
+			value: outcome.value
+		}) : fail$1(new FailedOnceReached({ cause: /* @__PURE__ */ new Error("declares a file as its output and answered JSON") }));
+		if ("json" in expects) return promise(() => outcome.file.bytes.cancel()).pipe(zipRight(fail$1(new FailedOnceReached({ cause: /* @__PURE__ */ new Error("answered a file, which it does not declare as its output") }))));
+		return tryPromise({
+			try: (signal) => held(outcome.file, expects.fileBytes, signal),
+			catch: (cause) => new FailedOnceReached({ cause })
+		}).pipe(map$1((file) => ({
+			outcome: "value",
+			value: file
+		})));
+	};
+	return tryPromise({
+		try: (signal) => operation.run(runner.actor, input, signal),
+		catch: (cause) => new NotReached({ cause })
+	}).pipe(flatMap$1(answered), timeoutFail({
+		duration: OPERATION_TIME_LIMIT,
+		onTimeout: () => new TimedOut()
+	}), catchTags({
+		NotReached: ({ cause }) => failed(cause, false),
+		FailedOnceReached: ({ cause }) => failed(cause, true),
+		TimedOut: () => succeed$1({
+			outcome: stakes.uncertain,
+			sentence: stakes.timedOut
+		})
+	}));
+}
+/**
+* A file answer's bytes, read until `signal` aborts and no further than
+* `most`: a program that answers more is a failure, since the door holds a
+* file whole before it answers it.
+*/
+async function held(file, most, signal) {
+	const reader = file.bytes.getReader();
+	const cancel = () => void reader.cancel();
+	signal.addEventListener("abort", cancel, { once: true });
+	const chunks = [];
+	let length = 0;
+	try {
+		for (let chunk = await reader.read(); !chunk.done; chunk = await reader.read()) {
+			const part = chunk.value;
+			const bytes = typeof part === "string" ? new TextEncoder().encode(part) : part;
+			if (!(bytes instanceof Uint8Array)) throw new TypeError("A file answer's chunk that is neither text nor bytes");
+			length += bytes.length;
+			if (length > most) {
+				await reader.cancel();
+				throw new Error(`answered a file longer than files.maxBytes, ${most} bytes`);
+			}
+			chunks.push(bytes);
+		}
+		return new File(chunks, file.name, { type: file.type });
+	} finally {
+		signal.removeEventListener("abort", cancel);
+	}
+}
 /**
 * Runs the named operation once, as the session's person, through the tool
 * of its kind: a read through `read`, a write through `write`. The program's
@@ -19094,6 +19761,9 @@ var TimedOut = class extends TaggedError("TimedOut") {};
 *
 * A read's answer longer than a page comes in pages, `vervolg` naming the
 * next (`paged`); a write's comes whole, since a write is never run again.
+*
+* A call that carries a file runs nothing and reports nothing here: it is
+* answered with where its bytes go or come from (`minted`).
 */
 function call(session, tool, name, given, vervolg) {
 	const offered = session.directory.byName.get(name);
@@ -19119,51 +19789,478 @@ function call(session, tool, name, given, vervolg) {
 			outcome: "failure"
 		}).pipe(as(refused));
 	}
-	if (tool === "write") return settle(session, operation, input, WRITE).pipe(tap(({ outcome }) => session.report({
+	const carried = carriedParts(operation, input);
+	if ("refusal" in carried) return succeed$1(refusal(carried.refusal));
+	if (operation.files.answers || carried.parts.length > 0) return minted(session, operation, input, carried.parts);
+	if (tool === "write") return runOnce(session, operation, input, WRITE, JSON_ANSWER).pipe(tap(({ outcome }) => session.report({
 		kind: "write",
 		...person,
 		outcome
-	})), map$1(({ produced }) => "final" in produced ? produced.final : produced.fitting));
-	return paged(session.pages, pageKey(String(session.claims.sub), "read", name, input), vervolg, settle(session, operation, input, READ).pipe(tap(({ outcome }) => session.report({
+	})), map$1((ran) => {
+		const produced = producedOf(ran);
+		return "final" in produced ? produced.final : produced.fitting;
+	}));
+	return paged(session.pages, pageKey(String(session.claims.sub), "read", name, input), vervolg, runOnce(session, operation, input, READ, JSON_ANSWER).pipe(tap(({ outcome }) => session.report({
 		kind: "read",
 		...person,
 		outcome
-	})), map$1(({ produced }) => produced)));
+	})), map$1(producedOf)));
 }
-/** One run of `operation`, settled as `stakes` says a run of its kind settles. */
-function settle(session, operation, input, stakes) {
-	const failed = (cause, reached) => session.report({
-		kind: "failure",
+const JSON_ANSWER = { json: true };
+/** What a run gives the tools to answer: its value whole or in pages, or a final refusal. */
+function producedOf(ran) {
+	if (ran.outcome === "value") {
+		const whole = JSON.stringify(ran.value);
+		return {
+			whole,
+			fitting: {
+				text: whole,
+				structured: { result: ran.value }
+			}
+		};
+	}
+	if (ran.outcome === "refusal") return { final: refusal(ran.refusal, ran.details) };
+	return { final: refusal(ran.sentence) };
+}
+const answered$1 = (structured) => ({
+	text: JSON.stringify(structured),
+	structured
+});
+/**
+* A call that carries a file, answered without running it: a write with the
+* upload place its bytes go to, once each descriptor is one and their sizes
+* together fit the door's bound; a read with the link its file comes from.
+* The call is sealed into the place's or link's URL, whole, so a call too long
+* for a URL is refused.
+*/
+/**
+* The files a call's input names by their descriptors. A write whose input
+* names none has no bytes to carry, so it runs as any write does.
+*/
+function carriedParts(operation, input) {
+	return operation.files.takes.length === 0 ? { parts: [] } : partsOf(operation.files.takes, input);
+}
+function minted(session, operation, input, parts) {
+	const { files } = session;
+	if (files === void 0) return dieMessage(`Operation "${operation.name}" carries a file, and the door's host passed no files`);
+	const total = parts.reduce((sum, { size }) => sum + size, 0);
+	if (total > files.maxBytes) return succeed$1(refusal(copy$2.filesTooLarge(total, files.maxBytes)));
+	const sealing = {
 		operation: operation.name,
-		cause
-	}).pipe(as(reached ? settled(stakes.uncertain, refusal(stakes.failedOnceReached)) : settled("failure", refusal(copy$2.internalError))));
-	return tryPromise({
-		try: (signal) => operation.run(session.actor, input, signal),
-		catch: (cause) => new NotReached({ cause })
-	}).pipe(timeoutFail({
-		duration: OPERATION_TIME_LIMIT,
-		onTimeout: () => new TimedOut()
-	}), flatMap$1((outcome) => {
-		if ("value" in outcome) {
-			const value = outcome.value;
-			const whole = JSON.stringify(value);
-			return succeed$1({
-				outcome: "value",
-				produced: {
-					whole,
-					fitting: {
-						text: whole,
-						structured: { result: value }
-					}
-				}
-			});
-		}
-		if ("refusal" in outcome) return succeed$1(settled("refusal", refusal(outcome.refusal, outcome.details)));
-		return failed(outcome.failed, true);
-	}), catchTags({
-		NotReached: ({ cause }) => failed(cause, false),
-		TimedOut: () => succeed$1(settled(stakes.uncertain, refusal(stakes.timedOut)))
+		kind: operation.kind,
+		input,
+		claims: session.claims
+	};
+	return files.seals.link(sealing).pipe(map$1((link) => {
+		if (link === void 0) return refusal(copy$2.fileCallTooLong);
+		const expires = link.expires.toISOString();
+		const host = new URL(link.url).host;
+		return operation.kind === "write" ? answered$1({
+			upload: {
+				url: link.url,
+				method: "POST",
+				expires,
+				parts: parts.map(({ part, name, size, sha256 }) => ({
+					part,
+					name,
+					size,
+					sha256
+				}))
+			},
+			message: copy$2.uploadPlace(host, expires)
+		}) : answered$1({
+			download: {
+				url: link.url,
+				method: "GET",
+				expires
+			},
+			message: copy$2.downloadLink(host, expires)
+		});
 	}));
+}
+//#endregion
+//#region src/file-door.ts
+/**
+* How long an upload's body may take to arrive once the door starts reading
+* it, apart from the run's own limit: a client that trickles its bytes would
+* otherwise hold the request, and the memory it fills, open without end.
+*/
+const RECEIVE_TIME_LIMIT = seconds(120);
+/**
+* What one multipart part may take beyond its file's bytes: its boundary line
+* (at most 70 characters by RFC 2046, with its dashes and line break), its
+* `Content-Disposition` naming the part and a file name of up to 255 bytes
+* percent-encoded (about 900 bytes), its `Content-Type` (at most 127 + 127
+* characters by RFC 6838) and its line breaks, which come to about 1,300
+* bytes, and the closing boundary once; rounded up for a client's extra
+* headers.
+*/
+const PART_ALLOWANCE = 2048;
+/** The door refused a use of a link: its status, sentence and anything beside them. */
+var Refusal = class extends TaggedError("Refusal") {};
+/** The host's `actorFor`, `allows` or `claim` failed: reported, and answered with the door's sentence. */
+var HostFailed = class extends TaggedError("HostFailed") {};
+/** A refusal after the upload place was claimed: it says the place is spent. */
+const spent = (status, sentence, details) => new Refusal({
+	status,
+	sentence: `${sentence} ${copy$2.uploadSpent}`,
+	...details === void 0 ? {} : { details }
+});
+/**
+* `door.file`: a GET of a download link runs its read and answers the file,
+* each time until the link expires; a POST to an upload place receives its
+* files and runs its write, once ever. Before either reads a body or runs
+* anything, the person the seal names is admitted again, as an MCP call with
+* their token would be now, and the sealed call is judged again by the
+* catalogue that runs.
+*/
+function fileDoor(door) {
+	const prefix = `${new URL(door.files.url).pathname.replace(/\/+$/, "")}/`;
+	const use = (request) => gen(function* () {
+		const path = new URL(request.url).pathname;
+		const seal = path.startsWith(prefix) ? path.slice(prefix.length) : "";
+		if (seal === "" || seal.includes("/")) return yield* new Refusal({
+			status: 404,
+			sentence: copy$2.sealInvalid
+		});
+		const sealed = yield* door.seals.open(seal).pipe(mapError$1(({ expired }) => expired ? new Refusal({
+			status: 410,
+			sentence: copy$2.sealExpired
+		}) : new Refusal({
+			status: 404,
+			sentence: copy$2.sealInvalid
+		})));
+		const method = sealed.kind === "write" ? "POST" : "GET";
+		if (request.method !== method) return yield* new Refusal({
+			status: 405,
+			sentence: copy$2.wrongMethod(method),
+			headers: { Allow: method }
+		});
+		const { actor, operation } = yield* judged(sealed);
+		const runner = {
+			actor,
+			report: door.report
+		};
+		const person = {
+			operation: operation.name,
+			...personOf(sealed.claims)
+		};
+		if (sealed.kind === "read") {
+			const ran = yield* runOnce(runner, operation, sealed.input, READ, { fileBytes: door.files.maxBytes });
+			yield* door.report({
+				kind: "read",
+				...person,
+				outcome: ran.outcome
+			});
+			return ran.outcome === "value" ? download(ran.value) : answered(ran);
+		}
+		const ran = yield* runOnce(runner, operation, yield* received(request, sealed, operation), WRITE, { json: true });
+		yield* door.report({
+			kind: "write",
+			...person,
+			outcome: ran.outcome
+		});
+		return ran.outcome === "value" ? Response.json({ result: ran.value }) : answered(ran);
+	}).pipe(catchTags({
+		Refusal: ({ status, sentence, details, headers }) => succeed$1(Response.json({
+			error: sentence,
+			...details === void 0 ? {} : { details }
+		}, {
+			status,
+			...headers === void 0 ? {} : { headers }
+		})),
+		HostFailed: ({ operation, cause, sentence }) => door.report({
+			kind: "failure",
+			operation,
+			cause
+		}).pipe(as(Response.json({ error: sentence }, { status: 503 })))
+	}));
+	/**
+	* The sealed call judged now: its person admitted again, and its operation
+	* offered to them with the sealed kind, carrying files as it did, and the
+	* sealed input free of keys it does not name.
+	*/
+	const judged = (sealed) => gen(function* () {
+		const admitted = yield* door.admit(sealed.claims).pipe(mapError$1(({ cause }) => new HostFailed({
+			operation: null,
+			cause,
+			sentence: copy$2.personUnreachable
+		})));
+		if ("refusal" in admitted) return yield* new Refusal({
+			status: 403,
+			sentence: admitted.refusal
+		});
+		if ("signIn" in admitted) return yield* new Refusal({
+			status: 403,
+			sentence: admitted.signIn
+		});
+		const offered = admitted.directory.byName.get(sealed.operation);
+		if (offered === void 0) return yield* new Refusal({
+			status: 404,
+			sentence: unknownOperation(admitted.directory, sealed.operation).text
+		});
+		const { operation, awaits } = offered;
+		if (awaits.length > 0) return yield* new Refusal({
+			status: 403,
+			sentence: copy$2.scopeAwaited(awaits)
+		});
+		const carries = sealed.kind === "write" ? operation.files.takes.length > 0 : operation.files.answers;
+		if (operation.kind !== sealed.kind || !carries) return yield* new Refusal({
+			status: 409,
+			sentence: copy$2.operationChanged
+		});
+		const strays = strayKeys(operation.input, sealed.input);
+		if (strays.length > 0) return yield* new Refusal({
+			status: 422,
+			sentence: copy$2.strayKeys(strays),
+			details: strays.map(({ at, unknown, allowed }) => ({
+				at,
+				unknown,
+				allowed
+			}))
+		});
+		return {
+			actor: admitted.actor,
+			operation
+		};
+	});
+	/**
+	* An upload's files, received and checked, in the sealed input: the request
+	* is checked to be a form no longer than the sealed files with their parts,
+	* then the place is claimed, then the body is read, counted and bounded in
+	* time, and its parts must be exactly the sealed ones, byte for byte.
+	*/
+	const received = (request, sealed, operation) => gen(function* () {
+		const read = partsOf(operation.files.takes, sealed.input);
+		if ("refusal" in read || read.parts.length === 0) return yield* new Refusal({
+			status: 409,
+			sentence: copy$2.operationChanged
+		});
+		const { parts } = read;
+		const type = request.headers.get("content-type") ?? "";
+		if (!/^multipart\/form-data\s*;/i.test(type)) return yield* new Refusal({
+			status: 415,
+			sentence: copy$2.notMultipart
+		});
+		const declared = request.headers.get("content-length") ?? "";
+		if (!/^\d+$/.test(declared)) return yield* new Refusal({
+			status: 411,
+			sentence: copy$2.lengthRequired
+		});
+		const length = Number(declared);
+		const bound = parts.reduce((sum, { size }) => sum + size + PART_ALLOWANCE, 0);
+		if (length > bound) return yield* new Refusal({
+			status: 413,
+			sentence: copy$2.uploadTooLarge(bound)
+		});
+		if (!(yield* tryPromise({
+			try: async () => door.files.claim(sealed.id, sealed.expires),
+			catch: (cause) => new HostFailed({
+				operation: operation.name,
+				cause,
+				sentence: copy$2.claimUnreachable
+			})
+		}))) return yield* new Refusal({
+			status: 409,
+			sentence: copy$2.alreadyUsed
+		});
+		const bytes = yield* tryPromise({
+			try: (signal) => bodyOf(request, length, signal),
+			catch: () => spent(400, copy$2.uploadUnreadable)
+		}).pipe(timeoutFail({
+			duration: RECEIVE_TIME_LIMIT,
+			onTimeout: () => spent(408, copy$2.receiveTimedOut)
+		}));
+		if (bytes === void 0) return yield* spent(400, copy$2.bodyNotLength);
+		const form = yield* tryPromise({
+			try: () => new Response(bytes, { headers: { "content-type": type } }).formData(),
+			catch: () => spent(400, copy$2.bodyUnparsable)
+		});
+		const entries = [];
+		form.forEach((value, name) => entries.push([name, value]));
+		const arrived = yield* promise(() => matched(entries, parts));
+		if ("problems" in arrived) return yield* spent(400, copy$2.partsMismatch(parts.map(({ part }) => part), arrived.problems));
+		return filled(sealed.input, arrived.files);
+	});
+	return (request) => runPromise(use(request));
+}
+/**
+* The body's bytes, read until `signal` aborts: exactly `length` of them, or
+* undefined where the body is longer or shorter than that, reading no further
+* than one byte past it.
+*/
+async function bodyOf(request, length, signal) {
+	const reader = request.body?.getReader();
+	if (reader === void 0) return length === 0 ? /* @__PURE__ */ new Uint8Array(0) : void 0;
+	const cancel = () => void reader.cancel();
+	signal.addEventListener("abort", cancel, { once: true });
+	const bytes = new Uint8Array(length);
+	let at = 0;
+	try {
+		for (let chunk = await reader.read(); !chunk.done; chunk = await reader.read()) {
+			const part = chunk.value;
+			if (!(part instanceof Uint8Array)) throw new TypeError("A request body chunk that is no bytes");
+			if (at + part.length > length) {
+				await reader.cancel();
+				return;
+			}
+			bytes.set(part, at);
+			at += part.length;
+		}
+		return at === length ? bytes : void 0;
+	} finally {
+		signal.removeEventListener("abort", cancel);
+	}
+}
+/**
+* The files of a form's `entries`, one per sealed part, each carrying the name and type
+* the agent sealed; or what keeps the form's parts from being exactly the
+* sealed ones: a part added, missing, twice, not a file, or of another
+* length or SHA-256. The parts' own file names and types are not read.
+*/
+async function matched(entries, parts) {
+	const sealed = new Map(parts.map((part) => [part.part, part]));
+	const given = /* @__PURE__ */ new Map();
+	for (const [name, value] of entries) given.set(name, [...given.get(name) ?? [], value]);
+	const problems = [];
+	const files = [];
+	for (const [name, values] of given) {
+		const part = sealed.get(name);
+		const [value] = values;
+		if (part === void 0) problems.push(copy$2.partUnknown(name));
+		else if (values.length > 1) problems.push(copy$2.partTwice(name));
+		else if (!(value instanceof File)) problems.push(copy$2.partNotFile(name));
+		else if (value.size !== part.size) problems.push(copy$2.partSize(name, value.size, part.size));
+		else if (await sha256(value) !== part.sha256) problems.push(copy$2.partSha(name));
+		else files.push({
+			at: part.at,
+			file: new File([value], part.name, { type: part.type ?? "application/octet-stream" })
+		});
+	}
+	for (const part of parts) if (!given.has(part.part)) problems.push(copy$2.partMissing(part.part));
+	return problems.length > 0 ? { problems } : { files };
+}
+async function sha256(file) {
+	const digest = new Uint8Array(await crypto.subtle.digest("SHA-256", await file.arrayBuffer()));
+	return Array.from(digest, (byte) => byte.toString(16).padStart(2, "0")).join("");
+}
+/** A file a read answered, as a download: whole, as an attachment, never rendered on the host's origin. */
+function download(file) {
+	return new Response(file, { headers: {
+		"Content-Type": file.type || "application/octet-stream",
+		"Content-Length": String(file.size),
+		"Content-Disposition": attachment(file.name),
+		"X-Content-Type-Options": "nosniff",
+		"Content-Security-Policy": "sandbox",
+		"Cache-Control": "no-store"
+	} });
+}
+/** A run that did not answer: the program's refusal as 422, the door's own sentence as 500. */
+function answered(ran) {
+	return ran.outcome === "refusal" ? Response.json({
+		error: ran.refusal,
+		...ran.details === void 0 ? {} : { details: ran.details }
+	}, { status: 422 }) : Response.json({ error: ran.sentence }, { status: 500 });
+}
+const SECRET_MIN_BYTES = 32;
+/** A seal that does not open: past its expiry, or altered, cut short or made elsewhere. */
+var SealRefused = class extends TaggedError("SealRefused") {};
+const ENCRYPTION = {
+	alg: "dir",
+	enc: "A256GCM"
+};
+/**
+* The seals of the door at `door` (its `resource.url`): compact JWEs under a
+* key derived from `secret` with HKDF, with the door's URL as the context, so
+* a seal opens at no other door and a changed secret voids every seal
+* outstanding. A secret shorter than 32 bytes throws.
+*/
+function seals(files, door) {
+	const secret = new TextEncoder().encode(files.secret);
+	if (secret.length < SECRET_MIN_BYTES) throw new Error(`files.secret is ${secret.length} bytes long; it must be at least ${SECRET_MIN_BYTES}`);
+	const base = files.url.replace(/\/+$/, "");
+	let derived;
+	const key = () => promise(() => {
+		derived ??= deriveKey(secret, door);
+		return derived;
+	});
+	const link = (call) => gen(function* () {
+		const now = yield* currentTimeMillis;
+		const lifetime = Math.floor(now / 1e3) + 900;
+		const exp = Math.min(call.claims.exp ?? lifetime, lifetime);
+		const sealed = yield* key().pipe(flatMap$1((secretKey) => promise(() => new EncryptJWT({
+			operation: call.operation,
+			kind: call.kind,
+			...call.input === void 0 ? {} : { input: call.input },
+			claims: call.claims
+		}).setProtectedHeader(ENCRYPTION).setJti(crypto.randomUUID()).setExpirationTime(exp).encrypt(secretKey))));
+		const url = `${base}/${sealed}`;
+		return url.length > 8e3 ? void 0 : {
+			url,
+			expires: /* @__PURE__ */ new Date(exp * 1e3)
+		};
+	});
+	const open = (seal) => gen(function* () {
+		if (!canonical(seal)) return yield* new SealRefused({ expired: false });
+		const now = yield* currentTimeMillis;
+		const secretKey = yield* key();
+		const { payload } = yield* tryPromise({
+			try: () => jwtDecrypt(seal, secretKey, {
+				currentDate: new Date(now),
+				keyManagementAlgorithms: [ENCRYPTION.alg],
+				contentEncryptionAlgorithms: [ENCRYPTION.enc],
+				requiredClaims: ["jti", "exp"]
+			}),
+			catch: (cause) => new SealRefused({ expired: cause instanceof errors.JWTExpired })
+		});
+		return yield* sealedOf(payload);
+	});
+	return {
+		link,
+		open
+	};
+}
+/**
+* Whether each of a compact JWE's five parts is base64url as the door writes
+* it. A part's last character carries bits no byte uses, so without this a
+* seal spelled another way would open as the same seal.
+*/
+function canonical(seal) {
+	const parts = seal.split(".");
+	if (parts.length !== 5) return false;
+	try {
+		return parts.every((part) => base64url.encode(base64url.decode(part)) === part);
+	} catch {
+		return false;
+	}
+}
+/**
+* The call a decrypted payload holds. Only this door's key opens a seal, so a
+* payload of another shape is a seal from a build that wrote another one.
+*/
+function sealedOf(payload) {
+	const { operation, kind, input, claims, jti, exp } = payload;
+	const claimed = toJson(claims);
+	if (typeof operation !== "string" || kind !== "read" && kind !== "write" || !isJsonObject(claimed) || typeof jti !== "string" || typeof exp !== "number") return fail$1(new SealRefused({ expired: false }));
+	return succeed$1({
+		operation,
+		kind,
+		input: input === void 0 ? void 0 : toJson(input),
+		claims: claimed,
+		id: jti,
+		expires: /* @__PURE__ */ new Date(exp * 1e3)
+	});
+}
+/** 32 bytes for A256GCM from `secret` by HKDF-SHA-256, bound to the door at `door`. */
+async function deriveKey(secret, door) {
+	const material = await crypto.subtle.importKey("raw", secret, "HKDF", false, ["deriveBits"]);
+	const bits = await crypto.subtle.deriveBits({
+		name: "HKDF",
+		hash: "SHA-256",
+		salt: /* @__PURE__ */ new Uint8Array(0),
+		info: new TextEncoder().encode(door)
+	}, material, 256);
+	return new Uint8Array(bits);
 }
 //#endregion
 //#region src/tools.ts
@@ -19429,11 +20526,6 @@ var BodyTooLarge = class extends TaggedError("BodyTooLarge") {};
 /** A body whose stream failed while it was read, as when the client goes away. */
 var BodyUnreadable = class extends TaggedError("BodyUnreadable") {};
 /**
-* The host's `actorFor`, or its `allows`, failed: the token verified, but its
-* person could not be looked up.
-*/
-var PersonUnreachable = class extends TaggedError("PersonUnreachable") {};
-/**
 * Reads a request's body once, stopping at the SDK's own limit, so a body the
 * SDK would refuse as too large is never held whole.
 */
@@ -19527,7 +20619,9 @@ async function serve(request, body, server) {
 */
 function koppeling(options) {
 	const operations = toDirectory(options.catalogue);
-	const instructions = instructionsFor(options.glossary, operations);
+	const admit = admission(operations, options.glossary, options.actorFor);
+	const files = options.files === void 0 ? void 0 : filesOf(options.files, options.resource.url);
+	if (files === void 0) withoutFiles(operations);
 	const metadataUrl = getOAuthProtectedResourceMetadataUrl(new URL(options.resource.url));
 	const verify = bearerVerifier(options.identity, options.resource.url);
 	const report = reporter(options.log);
@@ -19538,47 +20632,30 @@ function koppeling(options) {
 		scopes_supported: options.resource.scopes,
 		bearer_methods_supported: ["header"]
 	};
-	/** The part of the door a person may use, and its outline; the whole door without `allows`. */
-	const personal = (allows) => {
-		if (allows === void 0) return {
-			directory: operations,
-			instructions
-		};
-		const directory = admitted(operations, allows);
-		return {
-			directory,
-			instructions: instructionsFor(options.glossary, directory)
-		};
-	};
 	/** One POST, verified and answered as its person, or refused with the status that says why. */
 	const answer = (request) => gen(function* () {
 		const claims = yield* verify(request);
 		const body = yield* readBody(request);
-		const decision = yield* tryPromise({
-			try: async () => options.actorFor(claims),
-			catch: (cause) => new PersonUnreachable({ cause })
-		});
-		if ("refusal" in decision) return yield* new Refused({
-			sentence: decision.refusal,
+		const admitted = yield* admit(claims);
+		if ("refusal" in admitted) return yield* new Refused({
+			sentence: admitted.refusal,
 			body
 		});
-		if ("signIn" in decision) return yield* new Unauthenticated({
-			sentence: decision.signIn,
+		if ("signIn" in admitted) return yield* new Unauthenticated({
+			sentence: admitted.signIn,
 			tokenGiven: true
 		});
-		const part = yield* try_({
-			try: () => personal(decision.allows),
-			catch: (cause) => new PersonUnreachable({ cause })
-		});
-		const scopes = scopesAwaited(messagesOf(body), part.directory);
+		const scopes = scopesAwaited(messagesOf(body), admitted.directory);
 		if (scopes.length > 0) return yield* new ScopeAwaited({ scopes });
+		const { directory, actor, instructions } = admitted;
 		return yield* promise(() => serve(request, body, () => mcpServer({
-			directory: part.directory,
-			actor: decision.actor,
+			directory,
+			actor,
 			claims,
 			report,
-			pages
-		}, part.instructions)));
+			pages,
+			...files === void 0 ? {} : { files: files.calls }
+		}, instructions)));
 	}).pipe(catchTags({
 		Unauthenticated: ({ sentence, tokenGiven }) => succeed$1(refusalResponse(401, sentence, tokenGiven ? challenge(metadataUrl, "error=\"invalid_token\"", ...errorDescription(sentence)) : challenge(metadataUrl))),
 		ScopeAwaited: ({ scopes }) => succeed$1(refusalResponse(403, copy$2.scopeAwaited(scopes), challenge(metadataUrl, "error=\"insufficient_scope\"", `scope="${scopes.join(" ")}"`))),
@@ -19608,15 +20685,44 @@ function koppeling(options) {
 		status: 405,
 		headers: { Allow: "GET, HEAD" }
 	});
+	const boot = {
+		areas: Object.fromEntries(Array.from(operations.areas.values(), (area) => [area.name, area.operations.length])),
+		skipped: options.catalogue.skipped,
+		undescribed: options.catalogue.undescribed
+	};
 	return {
 		handle,
+		file: files === void 0 ? () => Promise.resolve(Response.json({ error: copy$2.sealInvalid }, { status: 404 })) : fileDoor({
+			files: files.options,
+			seals: files.calls.seals,
+			report,
+			admit
+		}),
 		metadata,
-		report: {
-			areas: Object.fromEntries(Array.from(operations.areas.values(), (area) => [area.name, area.operations.length])),
-			skipped: options.catalogue.skipped,
-			undescribed: options.catalogue.undescribed
+		report: boot
+	};
+}
+/**
+* The door's files, from the host's `files`, checked at boot: a `url` that is
+* no absolute URL, a `maxBytes` that is no positive whole number or a
+* `secret` shorter than 32 bytes throws.
+*/
+function filesOf(options, door) {
+	const { url, maxBytes } = options;
+	if (!URL.canParse(url)) throw new Error(`files.url "${url}" is no absolute URL`);
+	if (!Number.isSafeInteger(maxBytes) || maxBytes <= 0) throw new Error(`files.maxBytes is ${maxBytes}; it is a positive whole number of bytes`);
+	return {
+		options,
+		calls: {
+			maxBytes,
+			seals: seals(options, door)
 		}
 	};
+}
+/** A door whose host passed no `files` carries none: an operation that takes or answers one fails the boot. */
+function withoutFiles(operations) {
+	const carrying = operations.operations.find(({ files }) => files.takes.length > 0 || files.answers);
+	if (carrying !== void 0) throw new Error(`Operation "${carrying.name}" ${carrying.files.answers ? "answers" : "takes"} a file, and the koppeling was given no files: pass files to koppeling()`);
 }
 //#endregion
 //#region src/glossary.ts

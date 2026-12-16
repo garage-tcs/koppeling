@@ -1,5 +1,6 @@
 import { closed } from "./closed";
 import { copy } from "./copy";
+import { filesOf, type Files, type Input } from "./files";
 import type { Json, JsonSchema } from "./json";
 import type { Described } from "./schema";
 
@@ -7,15 +8,23 @@ import type { Described } from "./schema";
 export type Kind = "read" | "write";
 
 /**
- * What a program answered: its value, its own refusal sentence with whatever
- * structured details it gave (a list of the values it accepts), or a failure
- * after the program was reached, when whatever it was asked to change may have
- * changed.
+ * What a program answered: its value, the file it answered, its own refusal
+ * sentence with whatever structured details it gave (a list of the values it
+ * accepts), or a failure after the program was reached, when whatever it was
+ * asked to change may have changed.
  */
 export type Outcome =
   | { readonly value: Json }
+  | { readonly file: AnsweredFile }
   | { readonly refusal: string; readonly details?: Json }
   | { readonly failed: unknown };
+
+/** A file a program answered: its name, its media type, and its bytes as they come. */
+export interface AnsweredFile {
+  readonly name: string;
+  readonly type: string;
+  readonly bytes: ReadableStream<Uint8Array>;
+}
 
 /** One callable thing a program declares, as the door offers it. */
 export interface Operation<Actor> {
@@ -43,16 +52,18 @@ export interface Operation<Actor> {
    */
   readonly omittedInput: Json | undefined;
   readonly output: JsonSchema | undefined;
+  /** The file positions its input has, and whether its output is a file. */
+  readonly files: Files;
   /**
    * Runs the operation once, as `actor`, through the program's own code path,
    * giving up when `signal` aborts. A throw is a failure before the program
    * was reached, so nothing changed.
    */
-  readonly run: (actor: Actor, input: Json | undefined, signal: AbortSignal) => Promise<Outcome>;
+  readonly run: (actor: Actor, input: Input | undefined, signal: AbortSignal) => Promise<Outcome>;
 }
 
 /** An operation as an adapter derives it, before the catalogue places it. */
-export type Declared<Actor> = Omit<Operation<Actor>, "input" | "output"> & {
+export type Declared<Actor> = Omit<Operation<Actor>, "input" | "output" | "files"> & {
   readonly input: Described;
   readonly output: Described | undefined;
 };
@@ -130,10 +141,11 @@ const byName = (left: { readonly name: string }, right: { readonly name: string 
   left.name < right.name ? -1 : left.name > right.name ? 1 : 0;
 
 /**
- * The catalogue of `declared`, in name order. A name or area outside MCP's
- * characters, or a name two operations share, throws, naming it: each is a
- * program the door would otherwise offer wrongly, and the boot is where a host
- * can fix it.
+ * The catalogue of `declared`, in name order, each operation's file positions
+ * shown as descriptors. A name or area outside MCP's characters, a name two
+ * operations share, or a file in a shape the door cannot carry throws, naming
+ * it: each is a program the door would otherwise offer wrongly, and the boot
+ * is where a host can fix it.
  */
 export function catalogue<Actor>(
   declared: readonly Declared<Actor>[],
@@ -157,14 +169,18 @@ export function catalogue<Actor>(
     return UNDESCRIBED;
   };
   const operations = declared
-    .map((operation) => ({
-      ...operation,
-      input: closed(schemaOf(operation.name, "input", operation.input)),
-      output:
+    .map((operation) => {
+      const output =
         operation.output === undefined
           ? undefined
-          : schemaOf(operation.name, "output", operation.output),
-    }))
+          : schemaOf(operation.name, "output", operation.output);
+      const { files, shown } = filesOf(
+        operation,
+        schemaOf(operation.name, "input", operation.input),
+        output,
+      );
+      return { ...operation, input: closed(shown), output, files };
+    })
     .toSorted(byName);
   return {
     operations,

@@ -45,3 +45,18 @@ koppeling, as the system itself declares them when it starts.
 go. The koppeling gives a long answer in parts, and each part says which part
 it is and how to ask for the next; the parts put together are the whole answer,
 so nothing is ever left out.
+
+**Bestandspositie** (file position): a place in a write operation's input that
+takes a file, such as the scan of a pakbon or the photos beside it. The program
+sees the file there; the person's program first names each file it will send
+by its name, its size and a fingerprint of its contents.
+
+**Uploadplek** (upload place): the web address a write operation that takes
+files answers instead of running. The person's program sends the files there
+in one go, within a quarter of an hour; only then does the operation run, once.
+A second send to the same place changes nothing.
+
+**Downloadlink** (download link): the web address a read operation that
+answers a file gives instead of the file. Each time the person's program
+fetches it, within a quarter of an hour, the operation runs again and the file
+comes back as a download.

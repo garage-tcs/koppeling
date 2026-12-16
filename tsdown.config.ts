@@ -50,7 +50,9 @@ function ownGlobals(): Rolldown.Plugin {
 }
 
 export default defineConfig({
-  entry: ["src/index.ts"],
+  // `koppeling/form` is a screen's import, so its file stands alone: it
+  // imports nothing, and the door's bundle imports it rather than the reverse.
+  entry: ["src/index.ts", "src/form.ts"],
   outDir: "dist",
   format: "esm",
   platform: "neutral",

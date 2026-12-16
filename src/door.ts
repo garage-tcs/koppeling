@@ -11,13 +11,16 @@ import {
 import { Data, Effect } from "effect";
 import type { JWTPayload, JWTVerifyGetKey } from "jose";
 
+import { admission } from "./admission";
 import { bearerVerifier, Unauthenticated } from "./auth";
 import type { Catalogue, Note, Operation } from "./catalogue";
 import { challenge, errorDescription } from "./challenge";
 import { copy } from "./copy";
-import { admitted, instructionsFor, toDirectory, type Directory } from "./directory";
+import { toDirectory, type Directory } from "./directory";
 import { reporter } from "./events";
+import { fileDoor, type FilesOptions } from "./file-door";
 import { Pages } from "./pages";
+import { seals } from "./seal";
 import { mcpServer, refusalServer } from "./tools";
 
 /**
@@ -125,6 +128,11 @@ export interface KoppelingOptions<Actor> {
   readonly actorFor: (claims: JWTPayload) => ActorDecision<Actor> | Promise<ActorDecision<Actor>>;
   /** The host's logger for every read, every write and every failure; Effect's own logger when absent. */
   readonly log?: (event: KoppelingEvent) => void;
+  /**
+   * Where and how the door carries files, which an operation that takes or
+   * answers one needs: without it such an operation fails the boot.
+   */
+  readonly files?: FilesOptions;
 }
 
 export interface BootReport {
@@ -137,6 +145,11 @@ export interface BootReport {
 export interface Koppeling {
   /** Answers one MCP request at the door's URL: a POST, and 405 for any other method. */
   readonly handle: (request: Request) => Promise<Response>;
+  /**
+   * Answers a use of an upload place (a POST) or a download link (a GET), at
+   * `<files.url>/<seal>`; 404 for a door without `files`, which makes neither.
+   */
+  readonly file: (request: Request) => Promise<Response>;
   /** Answers the protected resource metadata document, at the URL a 401 names. */
   readonly metadata: (request: Request) => Response;
   readonly report: BootReport;
@@ -158,14 +171,6 @@ class BodyTooLarge extends Data.TaggedError("BodyTooLarge") {}
 
 /** A body whose stream failed while it was read, as when the client goes away. */
 class BodyUnreadable extends Data.TaggedError("BodyUnreadable")<{ readonly cause: unknown }> {}
-
-/**
- * The host's `actorFor`, or its `allows`, failed: the token verified, but its
- * person could not be looked up.
- */
-class PersonUnreachable extends Data.TaggedError("PersonUnreachable")<{
-  readonly cause: unknown;
-}> {}
 
 /**
  * A POST's body, read once: its JSON value, which the door and the SDK both
@@ -296,7 +301,10 @@ async function serve(request: Request, body: Body, server: () => McpServer): Pro
  */
 export function koppeling<Actor>(options: KoppelingOptions<Actor>): Koppeling {
   const operations = toDirectory(options.catalogue);
-  const instructions = instructionsFor(options.glossary, operations);
+  const admit = admission(operations, options.glossary, options.actorFor);
+  const files =
+    options.files === undefined ? undefined : filesOf(options.files, options.resource.url);
+  if (files === undefined) withoutFiles(operations);
   const metadataUrl = getOAuthProtectedResourceMetadataUrl(new URL(options.resource.url));
   const verify = bearerVerifier(options.identity, options.resource.url);
   const report = reporter(options.log);
@@ -308,39 +316,33 @@ export function koppeling<Actor>(options: KoppelingOptions<Actor>): Koppeling {
     bearer_methods_supported: ["header"],
   };
 
-  /** The part of the door a person may use, and its outline; the whole door without `allows`. */
-  const personal = (allows: ((operation: Operation<Actor>) => Admission) | undefined) => {
-    if (allows === undefined) return { directory: operations, instructions };
-    const directory = admitted(operations, allows);
-    return { directory, instructions: instructionsFor(options.glossary, directory) };
-  };
-
   /** One POST, verified and answered as its person, or refused with the status that says why. */
   const answer = (request: Request) =>
     Effect.gen(function* () {
       const claims = yield* verify(request);
       const body = yield* readBody(request);
-      const decision = yield* Effect.tryPromise({
-        try: async () => options.actorFor(claims),
-        catch: (cause) => new PersonUnreachable({ cause }),
-      });
-      if ("refusal" in decision) {
-        return yield* new Refused({ sentence: decision.refusal, body });
+      const admitted = yield* admit(claims);
+      if ("refusal" in admitted) {
+        return yield* new Refused({ sentence: admitted.refusal, body });
       }
-      if ("signIn" in decision) {
-        return yield* new Unauthenticated({ sentence: decision.signIn, tokenGiven: true });
+      if ("signIn" in admitted) {
+        return yield* new Unauthenticated({ sentence: admitted.signIn, tokenGiven: true });
       }
-      const part = yield* Effect.try({
-        try: () => personal(decision.allows),
-        catch: (cause) => new PersonUnreachable({ cause }),
-      });
-      const scopes = scopesAwaited(messagesOf(body), part.directory);
+      const scopes = scopesAwaited(messagesOf(body), admitted.directory);
       if (scopes.length > 0) return yield* new ScopeAwaited({ scopes });
+      const { directory, actor, instructions } = admitted;
       return yield* Effect.promise(() =>
         serve(request, body, () =>
           mcpServer(
-            { directory: part.directory, actor: decision.actor, claims, report, pages },
-            part.instructions,
+            {
+              directory,
+              actor,
+              claims,
+              report,
+              pages,
+              ...(files === undefined ? {} : { files: files.calls }),
+            },
+            instructions,
           ),
         ),
       );
@@ -404,5 +406,36 @@ export function koppeling<Actor>(options: KoppelingOptions<Actor>): Koppeling {
     undescribed: options.catalogue.undescribed,
   };
 
-  return { handle, metadata, report: boot };
+  const file =
+    files === undefined
+      ? () => Promise.resolve(Response.json({ error: copy.sealInvalid }, { status: 404 }))
+      : fileDoor({ files: files.options, seals: files.calls.seals, report, admit });
+
+  return { handle, file, metadata, report: boot };
+}
+
+/**
+ * The door's files, from the host's `files`, checked at boot: a `url` that is
+ * no absolute URL, a `maxBytes` that is no positive whole number or a
+ * `secret` shorter than 32 bytes throws.
+ */
+function filesOf(options: FilesOptions, door: string) {
+  const { url, maxBytes } = options;
+  if (!URL.canParse(url)) throw new Error(`files.url "${url}" is no absolute URL`);
+  if (!Number.isSafeInteger(maxBytes) || maxBytes <= 0) {
+    throw new Error(`files.maxBytes is ${maxBytes}; it is a positive whole number of bytes`);
+  }
+  return { options, calls: { maxBytes, seals: seals(options, door) } };
+}
+
+/** A door whose host passed no `files` carries none: an operation that takes or answers one fails the boot. */
+function withoutFiles(operations: Directory<never>): void {
+  const carrying = operations.operations.find(
+    ({ files }) => files.takes.length > 0 || files.answers,
+  );
+  if (carrying !== undefined) {
+    throw new Error(
+      `Operation "${carrying.name}" ${carrying.files.answers ? "answers" : "takes"} a file, and the koppeling was given no files: pass files to koppeling()`,
+    );
+  }
 }

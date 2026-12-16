@@ -68,9 +68,17 @@ const door = koppeling({
     };
   }, // or { refusal: "Dutch sentence" }, or { signIn: "Dutch sentence" }
   log: (event) => logger.info(event), // optional; Effect's logger when absent
+  // optional; an operation that takes or answers a file fails the boot without it (see Files)
+  files: {
+    url: "https://wms.example/api/mcp/file", // where door.file is mounted
+    secret: process.env.KOPPELING_FILES_SECRET, // at least 32 bytes, the same on every serving slot
+    maxBytes: 25_000_000, // one upload's files together, or one file answered
+    claim: (id, expires) => claimOnce(id, expires), // true the first time an id is seen, on any slot
+  },
 });
 
 door.handle(request); // Promise<Response>: the MCP endpoint, mounted at resource.url
+door.file(request); // Promise<Response>: upload places and download links, mounted under files.url
 door.metadata(request); // Response: the protected resource metadata document
 door.report; // { areas: { [area]: count }, skipped: Note[], undescribed: Note[] }
 ```
@@ -147,14 +155,16 @@ and then its read or write event. One that passed the time limit reports no
   and no `"` or `\`.
 
 The types: `Catalogue<Actor>`, `Operation<Actor>`, `Kind` (`"read" | "write"`),
-`Outcome`, `Note` (`{ name, reason }`), `KoppelingMeta`, `ActorDecision<Actor>`,
-`Admission`, `Identity`,
+`Outcome`, `AnsweredFile`, `Note` (`{ name, reason }`), `KoppelingMeta`,
+`ActorDecision<Actor>`, `Admission`, `Identity`,
 `KoppelingOptions<Actor>`, `Koppeling`, `BootReport`, `KoppelingEvent`,
 `ReadOutcome`, `WriteOutcome`, `GlossaryOptions`, `ElysiaOptions<Actor>`,
-`TrpcOptions<Router, Actor>`, `Json`, `JsonObject`, `JsonSchema`.
+`TrpcOptions<Router, Actor>`, `FilesOptions`, `Files`, `FilePosition`, `Input`,
+`Json`, `JsonObject`, `JsonSchema`.
 An `Operation` carries, beside its name, area, kind, description, hints,
 schemas and `run`, its `omittedInput`: what it runs with when a call leaves
-its input out (see below).
+its input out (see below), and its `files`: the positions it takes a file at
+and whether it answers one.
 
 ## What an agent sees
 
@@ -321,6 +331,151 @@ validation error: Invalid arguments for tool find: …"). That is accepted.
   answers HEAD with a matching GET route before the HEAD route itself, so a
   HEAD operation beside a GET route of its shape is refused for every value.
 - The operation runs at most once per call. The door retries nothing.
+
+## Files
+
+A file never travels inside an MCP message. A write that takes files answers
+an upload place, and the agent sends the bytes there in one HTTP request; a
+read that answers a file answers a download link, and the agent fetches the
+bytes from there.
+
+### What a program declares
+
+A file is JSON Schema's binary string, `{ type: "string", format: "binary" }`:
+TypeBox's `t.File()` and `t.Files()`, zod 4's `z.file()`, and an Effect 3
+schema annotated with it, such as
+`Schema.instanceOf(File).annotations({ jsonSchema: { type: "string", format: "binary" } })`.
+Effect 4 has no measured way to write one (`annotate({ jsonSchema })` comes out
+as `{}`), so an Effect 4 program declares its files in zod or TypeBox.
+
+- A write takes files at a property of its input object, or as the items of a
+  list property there: of the input for tRPC, of the body for Elysia.
+- A read answers one file as its whole declared output.
+- Each of these fails the boot, naming the operation: a read that takes a
+  file, a write that answers one, an operation that does both, an output with
+  a file beside JSON, a file anywhere else in an input (inside a list of
+  objects, or as the whole input), a file under a key that is empty or holds a
+  `.`, a `"`, a `\` or a control character (no part's name carries it), an Elysia file below
+  the top of the body, a tRPC file below the top of its input, an Elysia field
+  beside a file whose schema takes neither text nor an object (declare it
+  `t.Numeric`, `t.BooleanString`, `t.ArrayString` or `t.ObjectString`, since
+  form fields arrive as text), a tRPC mutation that takes a file and whose
+  input is not `formInput(schema)` alone, and any file operation in a
+  koppeling given no `files`.
+- An answered `File` or `Blob` that the output does not declare is a failure,
+  as is a declared file longer than `files.maxBytes`.
+- An Elysia route that answers a file sets its own `Content-Disposition`
+  (`attachment; filename*=UTF-8''<name>`): Elysia sends a `File` with no name,
+  and the door takes the name from that header and the type from
+  `Content-Type`.
+
+`describe` shows each file position as a descriptor, the object an agent fills
+in for each file, and the server's instructions gain one paragraph on how files
+travel:
+
+```ts
+{ name: string; size: number; sha256: string; type?: string } // size in bytes, sha256 in lowercase hex
+```
+
+### Upload
+
+1. The agent calls `write` with a descriptor at each file position. The door
+   checks the descriptors (a non-empty name, a whole size of 0 or more, 64
+   lowercase hex characters, a type as text), that their sizes together are at
+   most `files.maxBytes`, and that the link fits in 8 000 characters. It runs
+   nothing, reports nothing, and answers
+   `{ upload: { url, method: "POST", expires, parts: [{ part, name, size, sha256 }] }, message }`.
+   A write whose input names no file has no bytes to carry and runs as any
+   write does.
+2. The agent sends one `POST` of `multipart/form-data` to `url`, one file part
+   per entry of `parts`, named by `part`: the position's keys and a list's
+   index joined with `.` (`scan`, `photos.0`; `body.scan` for an Elysia route).
+   `curl -F scan=@pakbon.pdf -F photos.0=@voor.jpg <url>` is one.
+3. `door.file` opens the seal, admits the person again as an MCP call with that
+   token would be now, and judges the sealed call by the catalogue that runs
+   now. It refuses a request that is no form, has no `Content-Length`, or is
+   longer than the sealed files with 2 048 bytes for each part. Then it claims
+   the place through `files.claim`, once ever. It reads the body, at most
+   120 seconds, checks that the parts are exactly the sealed ones by length and
+   SHA-256, runs the write once with real `File`s carrying the sealed name and
+   type (`application/octet-stream` where none was given), reports the write
+   event, and answers `200 { result }`.
+
+### Download
+
+1. The agent calls `read`. The door runs nothing and answers
+   `{ download: { url, method: "GET", expires }, message }`.
+2. Each `GET` of `url` admits the person again, runs the read once, reports one
+   read event, and answers the bytes whole with `Content-Type`,
+   `Content-Length`, `Content-Disposition: attachment` with the name (RFC 6266,
+   with a UTF-8 `filename*` where the name is more than plain ASCII),
+   `X-Content-Type-Options: nosniff`, `Content-Security-Policy: sandbox` and
+   `Cache-Control: no-store`. A file answer skips paging. There is no `Range`
+   and no `HEAD`.
+
+### Seals
+
+Each upload place and download link is `files.url`, a `/`, and a seal: a
+compact JWE (`dir`, `A256GCM`) under a key derived by HKDF-SHA-256 from
+`files.secret`, with `resource.url` as the context, so a seal opens at no
+other door. It holds the operation, its kind, the input with its descriptors,
+the token's verified claims, an id and an expiry: the token's `exp` or 15
+minutes after it was made, whichever is sooner. A link may be used until then,
+an upload place once. A changed `files.secret` voids every seal outstanding.
+A host backs `files.claim` with its own database, such as an insert that a
+unique key refuses the second time; `expires` is when the id may be
+forgotten.
+
+### What `door.file` answers
+
+| Answer | When                                                                                                                                                                                                                                     |
+| ------ | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| 200    | A download's bytes; an upload's `{ result }`                                                                                                                                                                                             |
+| 400    | After the claim: a body that broke off, is not exactly its `Content-Length`, is no form, or whose parts are not exactly the sealed ones (each difference named). The place is spent                                                      |
+| 403    | `actorFor` answers `{ refusal }` or `{ signIn }`, or the operation awaits a scope                                                                                                                                                        |
+| 404    | A seal that does not open (altered, cut short, made at another door or under another secret, under another path), a door given no `files`, or an operation no longer offered to the person                                               |
+| 405    | A method the seal's kind does not take, with `Allow`                                                                                                                                                                                     |
+| 408    | An upload's body not received within 120 seconds; the place is spent                                                                                                                                                                     |
+| 409    | An upload place already used, on any slot; or an operation that changed since the seal was made: another kind, no longer carrying files, or its file positions moved                                                                     |
+| 410    | A seal past its expiry                                                                                                                                                                                                                   |
+| 411    | An upload without a `Content-Length`                                                                                                                                                                                                     |
+| 413    | An upload longer than its sealed files with 2 048 bytes for each part                                                                                                                                                                    |
+| 415    | An upload that is not `multipart/form-data`                                                                                                                                                                                              |
+| 422    | The program's refusal, `{ error, details? }`; or a sealed input with a key the operation no longer names, with the keys as `details`                                                                                                     |
+| 500    | A failure, a run past the time limit, a file the operation does not declare or one longer than `files.maxBytes`: the door's own sentence, and for a write that was reached, that the change may have been made; an upload place is spent |
+| 503    | `actorFor`, `allows` or `files.claim` threw; the error is reported                                                                                                                                                                       |
+
+Every refusal is `{ error }` with a Dutch sentence for the agent to read out.
+Every refusal before the claim leaves the upload place usable.
+
+### koppeling/form
+
+A tRPC mutation that takes files has one input, `formInput(schema)`, from the
+package's second entry, which imports nothing:
+
+```ts
+import { formInput, toFormData } from "koppeling/form";
+
+upload: t.procedure
+  .input(formInput(Schema.standardSchemaV1(Upload))) // any Standard Schema
+  .mutation(({ input }) => keep(input)), // input.scan is a File
+
+// The program's screen sends the same form the door does:
+const form = toFormData({ orderId: 1001, scan, photos: [front, back] });
+```
+
+The form has one text part `input`, the JSON of every field that is no file,
+and one file part per file, named as an upload's parts are. tRPC reads a
+`FormData` input only from a POST to a mutation, unbatched; the door calls the
+mutation through `createCaller` with the same form. `toFormData` throws for a
+file that has no part: below the input's own keys, in a list beside other
+values, or under a key that is empty or holds a `.`, a `"`, a `\` or a control
+character.
+
+Bun 1.4.4's multipart parser, which an Elysia route reads its body with, takes
+a file's type from its name's extension alone and keeps a name's `"` as `%22`,
+so an Elysia route receives the type and name a browser's upload would give it,
+not always the sealed ones.
 
 ## Sign-in
 

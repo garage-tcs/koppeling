@@ -1,6 +1,7 @@
 import { JSONSchema, Schema } from "effect";
 import * as AST from "effect/SchemaAST";
 
+import { isFormInput } from "./form";
 import { isJsonArray, isJsonObject, toJson, type Json, type JsonSchema } from "./json";
 
 /** The symbol every TypeBox schema carries its kind under. */
@@ -58,9 +59,14 @@ export function describeSchema(
   return { schema: shown };
 }
 
-/** The schema in JSON Schema, or `undefined` when it is in no language the door reads. */
+/**
+ * The schema in JSON Schema, or `undefined` when it is in no language the door
+ * reads. A `formInput` is described by the schema it validates its decoded
+ * form with, since the form's fields are that schema's.
+ */
 // oxlint-disable-next-line anti-slop/no-unknown-parameters -- describeSchema's input, passed on
 function convert(schema: unknown, side: Side): Json | undefined {
+  if (isFormInput(schema)) return convert(schema.schema, side);
   if (Schema.isSchema(schema)) {
     return toJson(
       JSONSchema.make(side === "input" ? definedPart(schema) : Schema.typeSchema(schema)),
