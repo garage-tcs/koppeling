@@ -341,7 +341,6 @@ interface Target {
   readonly headers: { readonly [header: string]: string };
   /** Whether its body takes a file, and so goes as a form. */
   readonly form: boolean;
-  /** Whether its 200 response is a file. */
   readonly answersFile: boolean;
 }
 

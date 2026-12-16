@@ -423,7 +423,6 @@ const copy$2 = {
 function isRecord$1(value) {
 	return typeof value === "object" && value !== null && !Array.isArray(value) && !(value instanceof File);
 }
-/** A list of {@link Input}. */
 const isList$1 = (value) => Array.isArray(value);
 /**
 * The one fact that makes a value a file: JSON Schema's binary string, as

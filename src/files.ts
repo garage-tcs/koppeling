@@ -16,7 +16,6 @@ export function isRecord(value: Input | undefined): value is { readonly [key: st
   );
 }
 
-/** A list of {@link Input}. */
 export const isList = (value: Input | undefined): value is readonly Input[] => Array.isArray(value);
 
 /**
