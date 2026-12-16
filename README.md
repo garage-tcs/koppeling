@@ -347,8 +347,24 @@ A file is JSON Schema's binary string, `{ type: "string", format: "binary" }`:
 TypeBox's `t.File()` and `t.Files()`, zod 4's `z.file()`, and an Effect 3
 schema annotated with it, such as
 `Schema.instanceOf(File).annotations({ jsonSchema: { type: "string", format: "binary" } })`.
-Effect 4 has no measured way to write one (`annotate({ jsonSchema })` comes out
-as `{}`), so an Effect 4 program declares its files in zod or TypeBox.
+Effect 4 reads no `jsonSchema` annotation (measured on 4.1.4, where
+`annotate({ jsonSchema })` changes nothing and its own `Schema.File` is
+described as a base64 object), so an Effect 4 program writes the file through
+its JSON form:
+
+```ts
+const WireFile = Schema.instanceOf(File, {
+  toCodecJson: () =>
+    Schema.link<File>()(Schema.String.annotate({ format: "binary" }), {
+      decode: SchemaGetter.forbidden(() => "A file has no JSON form"),
+      encode: SchemaGetter.forbidden(() => "A file has no JSON form"),
+    }),
+});
+```
+
+A position that may be left out is `Schema.optionalKey(WireFile)` there:
+`Schema.optional` describes its field as the file or `null`, which is no file
+position and fails the boot.
 
 - A write takes files at a property of its form, or as the items of a list
   property there. A tRPC procedure's form is its input; an Elysia route's is
