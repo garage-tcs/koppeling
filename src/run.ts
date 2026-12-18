@@ -94,11 +94,14 @@ class FailedOnceReached extends Data.TaggedError("FailedOnceReached")<{
 
 /**
  * Runs `operation` once, as `runner`'s actor, settled as `stakes` says a run
- * of its kind settles, and expecting its answer as JSON, or as a file of at
- * most `fileBytes` bytes. A failure, or an answer of the other kind, which the
- * operation did not declare, is reported and comes back as the door's own
- * sentence, so a database's words never reach the person; a run past
- * {@link OPERATION_TIME_LIMIT}, the file's bytes included, is given up on.
+ * of its kind settles, and expecting its answer as JSON, or as a file. A file
+ * with its length comes back with its bytes unread; one without it is read
+ * into memory to learn its length, and past `heldBytes` bytes is a failure. A
+ * failure, or an answer of the other kind, which the operation did not
+ * declare, is reported and comes back as the door's own sentence, so a
+ * database's words never reach the person. A run is given up on once it is
+ * past {@link OPERATION_TIME_LIMIT} before the program answered, or, for a
+ * file without its length, before its bytes were read.
  */
 export function runOnce<Actor, Uncertain extends "failure" | "unknown">(
   runner: Runner<Actor>,
@@ -112,20 +115,20 @@ export function runOnce<Actor, Uncertain extends "failure" | "unknown">(
   operation: Operation<Actor>,
   input: Input | undefined,
   stakes: Stakes<Uncertain>,
-  expects: { readonly fileBytes: number },
-): Effect.Effect<Ran<File, Uncertain>>;
+  expects: { readonly heldBytes: number },
+): Effect.Effect<Ran<SizedFile, Uncertain>>;
 export function runOnce<Actor, Uncertain extends "failure" | "unknown">(
   runner: Runner<Actor>,
   operation: Operation<Actor>,
   input: Input | undefined,
   stakes: Stakes<Uncertain>,
-  expects: { readonly json: true } | { readonly fileBytes: number },
-): Effect.Effect<Ran<Json | File, Uncertain>> {
+  expects: { readonly json: true } | { readonly heldBytes: number },
+): Effect.Effect<Ran<Json | SizedFile, Uncertain>> {
   const failed = (cause: unknown, reached: boolean) =>
     runner
       .report({ kind: "failure", operation: operation.name, cause })
       .pipe(
-        Effect.as<Ran<Json | File, Uncertain>>(
+        Effect.as<Ran<Json | SizedFile, Uncertain>>(
           reached
             ? { outcome: stakes.uncertain, sentence: stakes.failedOnceReached }
             : { outcome: "failure", sentence: copy.internalError },
@@ -133,7 +136,7 @@ export function runOnce<Actor, Uncertain extends "failure" | "unknown">(
       );
   const answered = (outcome: Outcome) => {
     if ("refusal" in outcome) {
-      return Effect.succeed<Ran<Json | File, Uncertain>>({
+      return Effect.succeed<Ran<Json | SizedFile, Uncertain>>({
         outcome: "refusal",
         refusal: outcome.refusal,
         ...(outcome.details === undefined ? {} : { details: outcome.details }),
@@ -142,7 +145,10 @@ export function runOnce<Actor, Uncertain extends "failure" | "unknown">(
     if ("failed" in outcome) return Effect.fail(new FailedOnceReached({ cause: outcome.failed }));
     if ("value" in outcome) {
       return "json" in expects
-        ? Effect.succeed<Ran<Json | File, Uncertain>>({ outcome: "value", value: outcome.value })
+        ? Effect.succeed<Ran<Json | SizedFile, Uncertain>>({
+            outcome: "value",
+            value: outcome.value,
+          })
         : Effect.fail(
             new FailedOnceReached({
               cause: new Error("declares a file as its output and answered JSON"),
@@ -150,20 +156,11 @@ export function runOnce<Actor, Uncertain extends "failure" | "unknown">(
           );
     }
     if ("json" in expects) {
-      return Effect.promise(() => outcome.file.bytes.cancel()).pipe(
-        Effect.zipRight(
-          Effect.fail(
-            new FailedOnceReached({
-              cause: new Error("answered a file, which it does not declare as its output"),
-            }),
-          ),
-        ),
-      );
+      return discarded(outcome.file, "answered a file, which it does not declare as its output");
     }
-    return Effect.tryPromise({
-      try: (signal) => held(outcome.file, expects.fileBytes, signal),
-      catch: (cause) => new FailedOnceReached({ cause }),
-    }).pipe(Effect.map((file): Ran<Json | File, Uncertain> => ({ outcome: "value", value: file })));
+    return sized(outcome.file, expects.heldBytes).pipe(
+      Effect.map((file): Ran<Json | SizedFile, Uncertain> => ({ outcome: "value", value: file })),
+    );
   };
   return Effect.tryPromise({
     try: (signal) => operation.run(runner.actor, input, signal),
@@ -175,7 +172,7 @@ export function runOnce<Actor, Uncertain extends "failure" | "unknown">(
       NotReached: ({ cause }) => failed(cause, false),
       FailedOnceReached: ({ cause }) => failed(cause, true),
       TimedOut: () =>
-        Effect.succeed<Ran<Json | File, Uncertain>>({
+        Effect.succeed<Ran<Json | SizedFile, Uncertain>>({
           outcome: stakes.uncertain,
           sentence: stakes.timedOut,
         }),
@@ -183,16 +180,56 @@ export function runOnce<Actor, Uncertain extends "failure" | "unknown">(
   );
 }
 
+/** A file a read answered, with its length in bytes: what the door sends as a download. */
+export interface SizedFile extends AnsweredFile {
+  readonly size: number;
+}
+
 /**
- * A file answer's bytes, read until `signal` aborts and no further than
- * `most`: a program that answers more is a failure, since the door holds a
- * file whole before it answers it.
+ * `file` with its length: as it came where the program gave one, its bytes
+ * unread; read whole until the run is given up on where it gave none, no
+ * further than `most`, since the door holds such a file to learn its length.
+ * A length past `most`, or one that is no whole number of bytes, is a failure.
  */
-async function held(file: AnsweredFile, most: number, signal: AbortSignal): Promise<File> {
-  const bytes = await bytesOf(file.bytes, signal, most);
-  if (bytes === undefined)
-    throw new Error(`answered a file longer than files.maxBytes, ${most} bytes`);
-  return new File([bytes], file.name, { type: file.type });
+function sized(file: AnsweredFile, most: number): Effect.Effect<SizedFile, FailedOnceReached> {
+  const { size } = file;
+  if (size === undefined) {
+    return Effect.tryPromise({
+      try: (signal) => bytesOf(file.bytes, signal, most),
+      catch: (cause) => new FailedOnceReached({ cause }),
+    }).pipe(
+      Effect.flatMap((bytes) =>
+        bytes === undefined
+          ? Effect.fail(
+              new FailedOnceReached({
+                cause: new Error(
+                  `answered a file without its length, longer than files.maxBytes, ${most} bytes`,
+                ),
+              }),
+            )
+          : Effect.succeed({
+              name: file.name,
+              type: file.type,
+              size: bytes.length,
+              bytes: new ReadableStream<Uint8Array>({
+                start(controller) {
+                  controller.enqueue(bytes);
+                  controller.close();
+                },
+              }),
+            }),
+      ),
+    );
+  }
+  if (Number.isSafeInteger(size) && size >= 0) return Effect.succeed({ ...file, size });
+  return discarded(file, `answered a file whose size is ${size}, no whole number of bytes`);
+}
+
+/** A failure for a file the door will not send, its stream cancelled so the program stops making it. */
+function discarded(file: AnsweredFile, why: string) {
+  return Effect.promise(() => file.bytes.cancel()).pipe(
+    Effect.zipRight(Effect.fail(new FailedOnceReached({ cause: new Error(why) }))),
+  );
 }
 
 /**

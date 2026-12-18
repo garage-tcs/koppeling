@@ -584,3 +584,33 @@ test("a route naming a model the app does not have fails the boot, naming the ro
     'Elysia route GET /api/x (response 200): names a model "nope"',
   );
 });
+
+test("a file answer's length is the one its response states: Content-Length, or on a 200 Elysia's Content-Range of every byte", async () => {
+  // The likeliest wrongs read Content-Length alone, which Elysia 1.4.30 never
+  // writes for a File, or take a Content-Range's total from a partial answer.
+  const bytes = () => new Blob([new Uint8Array([1, 2, 3, 4, 5])]).stream();
+  const file = { response: { 200: t.File() } };
+  const app = new Elysia({ prefix: "/api/v1/files" })
+    .get("/whole", () => new File([new Uint8Array([1, 2, 3, 4, 5])], "a.pdf"), file)
+    .get("/stated", () => new Response(bytes(), { headers: { "content-length": "5" } }), file)
+    .get("/unstated", () => new Response(bytes()), file)
+    .get(
+      "/partial",
+      () => new Response(bytes(), { status: 206, headers: { "content-range": "bytes 0-4/9" } }),
+      file,
+    );
+  const sizes: { [name: string]: number | undefined } = {};
+  for (const route of fromElysia(app, { credential, mount: "/api/v1" }).operations) {
+    const outcome = await route.run(apiCaller, {}, unaborted);
+    if (!("file" in outcome)) throw new Error(`${route.name} answered no file`);
+    await outcome.file.bytes.cancel();
+    sizes[route.name] = outcome.file.size;
+  }
+
+  expect(sizes).toStrictEqual({
+    "files.whole.get": 5,
+    "files.stated.get": 5,
+    "files.unstated.get": undefined,
+    "files.partial.get": undefined,
+  });
+});

@@ -122,7 +122,10 @@ export interface FilesOptions {
   readonly url: string;
   /** The secret every seal's key is derived from: at least 32 bytes, shared by every serving slot. */
   readonly secret: string;
-  /** The most bytes the host holds in memory for one call: one upload's files together, or one file answered. */
+  /**
+   * The most bytes the host holds in memory for one call: one upload's files
+   * together, or one answered file that came without its length.
+   */
   readonly maxBytes: number;
   /**
    * Claims an upload place's id, once: `true` the first time an id is seen,

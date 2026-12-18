@@ -1,14 +1,14 @@
 import { Data, Duration, Effect } from "effect";
 
 import type { Admitted, PersonUnreachable } from "./admission";
-import { bytesOf } from "./bytes";
+import { bytesOf, counted } from "./bytes";
 import type { Kind } from "./catalogue";
 import { copy } from "./copy";
 import { attachment } from "./disposition";
 import { personOf, type Report } from "./events";
 import { filled, partsOf, type Files, type Part, type Takes } from "./files";
 import type { Json } from "./json";
-import { READ, runOnce, verdict, WRITE, type FileCarriage, type Ran } from "./run";
+import { READ, runOnce, verdict, WRITE, type FileCarriage, type Ran, type SizedFile } from "./run";
 import type { Sealed } from "./seal";
 
 /**
@@ -98,10 +98,13 @@ export function fileDoor<Actor>(door: FileDoor<Actor>): (request: Request) => Pr
       const person = { operation: operation.name, ...personOf(sealed.claims) };
       if (files.carries === "answers") {
         const ran = yield* runOnce(runner, operation, given, READ, {
-          fileBytes: door.carriage.maxBytes,
+          heldBytes: door.carriage.maxBytes,
         });
         yield* door.report({ kind: "read", ...person, outcome: ran.outcome });
-        return ran.outcome === "value" ? download(ran.value) : answered(ran);
+        if (ran.outcome !== "value") return answered(ran);
+        return download(ran.value, (cause) =>
+          Effect.runFork(door.report({ kind: "failure", operation: operation.name, cause })),
+        );
       }
       const input = yield* received(request, sealed, given, files);
       const ran = yield* runOnce(runner, operation, input, WRITE, { json: true });
@@ -305,9 +308,13 @@ async function sha256(file: File): Promise<string> {
   return Array.from(digest, (byte) => byte.toString(16).padStart(2, "0")).join("");
 }
 
-/** A file a read answered, as a download: whole, as an attachment, never rendered on the host's origin. */
-function download(file: File): Response {
-  return new Response(file, {
+/**
+ * A file a read answered, as a download: its bytes as they come, exactly its
+ * length of them or a body that fails, which `failed` hears of; as an
+ * attachment, never rendered on the host's origin.
+ */
+function download(file: SizedFile, failed: (cause: unknown) => void): Response {
+  return new Response(counted(file.bytes, file.size, failed), {
     headers: {
       "Content-Type": file.type || "application/octet-stream",
       "Content-Length": String(file.size),

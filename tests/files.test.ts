@@ -26,9 +26,11 @@ import {
   files,
   filesDoor,
   formOf,
+  json,
   MAX_BYTES,
   memoryClaims,
   posted,
+  reached,
   sha256,
   uploadPlace,
   warehouseProgram,
@@ -38,12 +40,6 @@ import {
 import { identityProvider } from "./support/identity";
 
 const person = { sub: "person-1", name: "Beheerder Een", via: "Claude" };
-
-/** The JSON a door.file answer carries. */
-const json = async (response: Response): Promise<{ status: number; body: unknown }> => ({
-  status: response.status,
-  body: await response.json(),
-});
 
 /** What a program kept of one upload, its files read out. */
 const seen = async ({ scan, photos, ...fields }: StoredDocument) => ({
@@ -586,12 +582,16 @@ function scenarios<Actor>(program: Program<Actor>) {
       expect(door.events).toEqual([]);
     });
 
-    test("a declared file longer than files.maxBytes, or a file the operation does not declare, is a failure", async () => {
+    test("a declared file longer than files.maxBytes is sent whole as it comes; a file the operation does not declare is a failure", async () => {
+      // The program states the length (tRPC's File.size, Elysia's
+      // Content-Range), so the door sends the file past the bound it holds an
+      // answer without a length to. The likeliest wrong still holds it: a 500.
       using provider = await identityProvider();
       const door = filesDoor(program, provider);
+      const large = new Uint8Array(MAX_BYTES + 1).map((_, index) => index % 251);
       door.store.saved.set(7000, {
         orderId: 1001,
-        scan: new File([new Uint8Array(MAX_BYTES + 1)], "groot.pdf"),
+        scan: new File([large], "groot.pdf", { type: "application/pdf" }),
         photos: [],
       });
       door.store.saved.set(7001, { orderId: 1001, scan: files().scan, photos: [] });
@@ -603,9 +603,11 @@ function scenarios<Actor>(program: Program<Actor>) {
       });
       await client.close();
 
-      const long = await json(await door.door.file(new Request(link.url)));
+      const long = await door.door.file(new Request(link.url));
 
-      expect(long).toEqual({ status: 500, body: { error: copy.internalError } });
+      expect(long.status).toBe(200);
+      expect(long.headers.get("content-length")).toBe(String(MAX_BYTES + 1));
+      expect(new Uint8Array(await long.arrayBuffer())).toEqual(large);
       expect(raw.isError).toBe(true);
       expect(raw.content).toEqual([{ type: "text", text: copy.internalError }]);
       expect(
@@ -617,21 +619,10 @@ function scenarios<Actor>(program: Program<Actor>) {
       ).toEqual([
         ["failure", program.raw, null],
         ["read", program.raw, "failure"],
-        ["failure", program.scan, null],
-        ["read", program.scan, "failure"],
+        ["read", program.scan, "value"],
       ]);
     });
   });
-}
-
-/**
- * Waits at a latch the door's own seam opens, then lets the door's promises
- * settle, without moving time: the point a fake-timed case moves the clock
- * from, once the door's time limit is set.
- */
-async function reached(latch: Promise<void>) {
-  await latch;
-  for (let turn = 0; turn < 100; turn += 1) await Promise.resolve();
 }
 
 describe("a sealed call judged by the catalogue that runs now", () => {
