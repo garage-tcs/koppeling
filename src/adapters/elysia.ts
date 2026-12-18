@@ -457,10 +457,12 @@ async function outcomeOf(
     // Elysia answers every File and Blob a route returns through its
     // handleFile, the one place that writes `accept-ranges: bytes` (1.4.30).
     if (response.ok && (target.answersFile || response.headers.get("accept-ranges") === "bytes")) {
+      const size = lengthOf(response);
       return {
         file: {
           name: filenameOf(response.headers.get("content-disposition")),
           type: response.headers.get("content-type") ?? "",
+          ...(size === undefined ? {} : { size }),
           bytes: response.body ?? new Blob([]).stream(),
         },
       };
@@ -481,6 +483,20 @@ async function outcomeOf(
   } catch (cause) {
     return { failed: cause };
   }
+}
+
+/**
+ * The length a response states for its body: its `Content-Length`, or the
+ * total of a `Content-Range` of every byte, which is what Elysia (1.4.30)
+ * writes for a `File` or `Bun.file` in place of a `Content-Length`.
+ */
+function lengthOf(response: Response): number | undefined {
+  const stated = response.headers.get("content-length");
+  if (stated !== null && /^\d+$/.test(stated)) return Number(stated);
+  const range = /^bytes 0-(\d+)\/(\d+)$/.exec(response.headers.get("content-range") ?? "");
+  if (range === null) return undefined;
+  const total = Number(range[2]);
+  return Number(range[1]) + 1 === total ? total : undefined;
 }
 
 /** A refusal's JSON body as data, or nothing when it does not parse: its text still goes back. */

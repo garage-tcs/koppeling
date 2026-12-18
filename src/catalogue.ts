@@ -23,6 +23,12 @@ export type Outcome =
 export interface AnsweredFile {
   readonly name: string;
   readonly type: string;
+  /**
+   * Its length in bytes, where the program knows it before the first byte.
+   * The door sends a file with its length as it comes, and holds one without
+   * it in memory to learn it, under `files.maxBytes`.
+   */
+  readonly size?: number;
   readonly bytes: ReadableStream<Uint8Array>;
 }
 

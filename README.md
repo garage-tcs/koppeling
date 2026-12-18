@@ -72,7 +72,7 @@ const door = koppeling({
   files: {
     url: "https://wms.example/api/mcp/file", // where door.file is mounted
     secret: process.env.KOPPELING_FILES_SECRET, // at least 32 bytes, the same on every serving slot
-    maxBytes: 25_000_000, // one upload's files together, or one file answered
+    maxBytes: 25_000_000, // one upload's files together, or one answered file without its length
     claim: (id, expires) => claimOnce(id, expires), // true the first time an id is seen, on any slot
   },
 });
@@ -120,8 +120,9 @@ Elysia field.
   from the answer it kept runs nothing and reports nothing; one it runs the
   read again for reports one event.
 - `{ kind: "failure", operation, cause }`: a failure the person was answered
-  with the door's own sentence for; `operation` is null when the sign-in step
-  failed (the key set could not be fetched, or `actorFor` or `allows` threw).
+  with the door's own sentence for, or a download whose body failed after it
+  began; `operation` is null when the sign-in step failed (the key set could
+  not be fetched, or `actorFor` or `allows` threw).
 
 A call refused for a key its input does not name runs nothing and reports one
 read or write event, a `failure`. A call that names no operation, names one
@@ -379,8 +380,13 @@ position and fails the boot.
   beside a file whose schema takes neither text nor an object (see below), a
   tRPC mutation that takes a file and whose input is not `formInput(schema)`
   alone, and any file operation in a koppeling given no `files`.
-- An answered `File` or `Blob` that the output does not declare is a failure,
-  as is a declared file longer than `files.maxBytes`.
+- An answered `File` or `Blob` that the output does not declare is a failure.
+- A declared file goes out as it comes, at any size, when the program states
+  its length before the first byte: a tRPC `File` always does, and an Elysia
+  response does through `Content-Length`, or through the `Content-Range` of
+  every byte that Elysia writes for a `File` or `Bun.file`. One without its
+  length is held in memory to learn it, and one longer than `files.maxBytes`
+  is a failure.
 - An Elysia route that answers a file sets its own `Content-Disposition`
   (`attachment; filename*=UTF-8''<name>`): Elysia sends a `File` with no name,
   and the door takes the name from that header and the type from
@@ -444,12 +450,21 @@ travel:
 1. The agent calls `read`. The door runs nothing and answers
    `{ download: { url, method: "GET", expires }, message }`.
 2. Each `GET` of `url` admits the person again, runs the read once, reports one
-   read event, and answers the bytes whole with `Content-Type`,
+   read event, and answers the bytes as they come with `Content-Type`,
    `Content-Length`, `Content-Disposition: attachment` with the name (RFC 6266,
    with a UTF-8 `filename*` where the name is more than plain ASCII),
    `X-Content-Type-Options: nosniff`, `Content-Security-Policy: sandbox` and
    `Cache-Control: no-store`. A file answer skips paging. There is no `Range`
    and no `HEAD`.
+
+The 60-second limit covers the run until the program answered, and for a file
+without its length the reading of its bytes as well; sending has no limit. The
+door counts the bytes it sends. A program's stream that ends short of the
+length, runs past it or breaks off fails the body before its last byte, so a
+client that checks `Content-Length` (curl does, with exit code 18) sees the
+download fail, and the door reports a `failure` event after the read event
+(`value`). A client that hangs up cancels the program's stream and reports
+nothing.
 
 ### Seals
 
@@ -466,22 +481,22 @@ forgotten.
 
 ### What `door.file` answers
 
-| Answer | When                                                                                                                                                                                                                                     |
-| ------ | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| 200    | A download's bytes; an upload's `{ result }`                                                                                                                                                                                             |
-| 400    | After the claim: a body that broke off, is not exactly its `Content-Length`, is no form, or whose parts are not exactly the sealed ones (each difference named). The place is spent                                                      |
-| 403    | `actorFor` answers `{ refusal }` or `{ signIn }`, or the operation awaits a scope                                                                                                                                                        |
-| 404    | A seal that does not open (altered, cut short, made at another door or under another secret, under another path), a door given no `files`, or an operation no longer offered to the person                                               |
-| 405    | A method the seal's kind does not take, with `Allow`                                                                                                                                                                                     |
-| 408    | An upload's body not received within 120 seconds; the place is spent                                                                                                                                                                     |
-| 409    | An upload place already used, on any slot; or an operation that changed since the seal was made: another kind, no longer carrying files, or its file positions moved                                                                     |
-| 410    | A seal past its expiry                                                                                                                                                                                                                   |
-| 411    | An upload without a `Content-Length`                                                                                                                                                                                                     |
-| 413    | An upload longer than its sealed files with 2 048 bytes for each part                                                                                                                                                                    |
-| 415    | An upload that is not `multipart/form-data`                                                                                                                                                                                              |
-| 422    | The program's refusal, `{ error, details? }`; or a sealed input with a key the operation no longer names, with the keys as `details`                                                                                                     |
-| 500    | A failure, a run past the time limit, a file the operation does not declare or one longer than `files.maxBytes`: the door's own sentence, and for a write that was reached, that the change may have been made; an upload place is spent |
-| 503    | `actorFor`, `allows` or `files.claim` threw; the error is reported                                                                                                                                                                       |
+| Answer | When                                                                                                                                                                                                                                                                                                     |
+| ------ | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| 200    | A download's bytes, cut before the last where the program's stream fails; an upload's `{ result }`                                                                                                                                                                                                       |
+| 400    | After the claim: a body that broke off, is not exactly its `Content-Length`, is no form, or whose parts are not exactly the sealed ones (each difference named). The place is spent                                                                                                                      |
+| 403    | `actorFor` answers `{ refusal }` or `{ signIn }`, or the operation awaits a scope                                                                                                                                                                                                                        |
+| 404    | A seal that does not open (altered, cut short, made at another door or under another secret, under another path), a door given no `files`, or an operation no longer offered to the person                                                                                                               |
+| 405    | A method the seal's kind does not take, with `Allow`                                                                                                                                                                                                                                                     |
+| 408    | An upload's body not received within 120 seconds; the place is spent                                                                                                                                                                                                                                     |
+| 409    | An upload place already used, on any slot; or an operation that changed since the seal was made: another kind, no longer carrying files, or its file positions moved                                                                                                                                     |
+| 410    | A seal past its expiry                                                                                                                                                                                                                                                                                   |
+| 411    | An upload without a `Content-Length`                                                                                                                                                                                                                                                                     |
+| 413    | An upload longer than its sealed files with 2 048 bytes for each part                                                                                                                                                                                                                                    |
+| 415    | An upload that is not `multipart/form-data`                                                                                                                                                                                                                                                              |
+| 422    | The program's refusal, `{ error, details? }`; or a sealed input with a key the operation no longer names, with the keys as `details`                                                                                                                                                                     |
+| 500    | A failure, a run past the time limit, a file the operation does not declare, one whose stated length is no whole number, or one without its length longer than `files.maxBytes`: the door's own sentence, and for a write that was reached, that the change may have been made; an upload place is spent |
+| 503    | `actorFor`, `allows` or `files.claim` threw; the error is reported                                                                                                                                                                                                                                       |
 
 Every refusal is `{ error }` with a Dutch sentence for the agent to read out.
 Every refusal before the claim leaves the upload place usable.

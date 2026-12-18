@@ -64,6 +64,12 @@ type Outcome = {
 interface AnsweredFile {
   readonly name: string;
   readonly type: string;
+  /**
+   * Its length in bytes, where the program knows it before the first byte.
+   * The door sends a file with its length as it comes, and holds one without
+   * it in memory to learn it, under `files.maxBytes`.
+   */
+  readonly size?: number;
   readonly bytes: ReadableStream<Uint8Array>;
 }
 /** One callable thing a program declares, as the door offers it. */
@@ -230,8 +236,9 @@ interface OperationRun {
  * What the door tells the host's logger. `read` and `write`: one per run of an
  * operation of that kind; a next page answered from the answer the door kept
  * runs nothing and reports nothing. `failure`: a failure the person was
- * answered with the door's own sentence for; its `operation` is null when the
- * sign-in failed (the key set, `actorFor` or `allows`).
+ * answered with the door's own sentence for, or a download whose body failed
+ * after it began, reported after its `read` event (`value`); its `operation`
+ * is null when the sign-in failed (the key set, `actorFor` or `allows`).
  */
 type KoppelingEvent = (OperationRun & {
   readonly kind: "read";
@@ -278,7 +285,10 @@ interface FilesOptions {
   readonly url: string;
   /** The secret every seal's key is derived from: at least 32 bytes, shared by every serving slot. */
   readonly secret: string;
-  /** The most bytes the host holds in memory for one call: one upload's files together, or one file answered. */
+  /**
+   * The most bytes the host holds in memory for one call: one upload's files
+   * together, or one answered file that came without its length.
+   */
   readonly maxBytes: number;
   /**
    * Claims an upload place's id, once: `true` the first time an id is seen,

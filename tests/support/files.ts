@@ -208,6 +208,22 @@ export function filesDoor<Actor>(
   };
 }
 
+/** The JSON a door.file answer carries. */
+export const json = async (response: Response): Promise<{ status: number; body: unknown }> => ({
+  status: response.status,
+  body: await response.json(),
+});
+
+/**
+ * Waits at a latch the door's own seam opens, then lets the door's promises
+ * settle, without moving time: the point a fake-timed case moves the clock
+ * from, once the door's time limit is set.
+ */
+export async function reached(latch: Promise<void>) {
+  await latch;
+  for (let turn = 0; turn < 100; turn += 1) await Promise.resolve();
+}
+
 /** A file's descriptor, as an agent writes it; its type left out where the file has none. */
 export async function descriptorOf(
   file: File,

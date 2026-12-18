@@ -88,7 +88,9 @@ export function fromTrpcRouter<Router extends AnyTRPCRouter, Actor>(
       // oxlint-disable-next-line typescript/no-unsafe-call -- the procedure the walk reached
       const answer: unknown = await target(input);
       if (answer instanceof File) {
-        return { file: { name: answer.name, type: answer.type, bytes: answer.stream() } };
+        return {
+          file: { name: answer.name, type: answer.type, size: answer.size, bytes: answer.stream() },
+        };
       }
       if (answer instanceof Blob) {
         return {

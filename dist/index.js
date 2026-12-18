@@ -10,9 +10,7 @@ async function bytesOf(stream, signal, most = Number.POSITIVE_INFINITY) {
 	let length = 0;
 	try {
 		for (let chunk = await reader.read(); !chunk.done; chunk = await reader.read()) {
-			const part = chunk.value;
-			const bytes = typeof part === "string" ? new TextEncoder().encode(part) : part;
-			if (!(bytes instanceof Uint8Array)) throw new TypeError("A stream's chunk that is neither text nor bytes");
+			const bytes = bytesIn(chunk.value);
 			length += bytes.length;
 			if (length > most) {
 				await reader.cancel();
@@ -30,6 +28,73 @@ async function bytesOf(stream, signal, most = Number.POSITIVE_INFINITY) {
 		at += chunk.length;
 	}
 	return whole;
+}
+/**
+* `stream`'s bytes as they come, exactly `size` of them: a stream that ends
+* short, runs long or fails errors the bytes passed on, and `failed` hears
+* why. The chunk that completes `size` goes on only once `stream` has ended,
+* so a stream that runs long has passed on fewer than `size` bytes when it
+* errors, and a reader that counts them sees the cut. Cancelling the bytes
+* cancels `stream`, and `failed` hears nothing.
+*/
+function counted(stream, size, failed) {
+	const reader = stream.getReader();
+	const next = async () => {
+		const chunk = await reader.read();
+		return chunk.done ? void 0 : bytesIn(chunk.value);
+	};
+	let read = 0;
+	let last;
+	let cancelled = false;
+	return new ReadableStream({
+		async pull(controller) {
+			const fail = (cause) => {
+				controller.error(cause);
+				failed(cause);
+			};
+			for (;;) {
+				let bytes;
+				try {
+					bytes = await next();
+				} catch (cause) {
+					if (!cancelled) fail(cause);
+					return;
+				}
+				if (cancelled) return;
+				if (bytes === void 0) {
+					if (read < size) fail(/* @__PURE__ */ new Error(`answered ${read} bytes of a file it gave as ${size} bytes long`));
+					else {
+						if (last !== void 0) controller.enqueue(last);
+						controller.close();
+					}
+					return;
+				}
+				if (bytes.length === 0) continue;
+				read += bytes.length;
+				if (read > size) {
+					reader.cancel();
+					fail(/* @__PURE__ */ new Error(`answered more than the ${size} bytes it gave as a file's length`));
+					return;
+				}
+				if (read < size) {
+					controller.enqueue(bytes);
+					return;
+				}
+				last = bytes;
+			}
+		},
+		cancel(reason) {
+			cancelled = true;
+			return reader.cancel(reason);
+		}
+	});
+}
+/** One chunk of a stream as bytes, text as its UTF-8. */
+function bytesIn(chunk) {
+	const part = chunk;
+	const bytes = typeof part === "string" ? new TextEncoder().encode(part) : part;
+	if (!(bytes instanceof Uint8Array)) throw new TypeError("A stream's chunk that is neither text nor bytes");
+	return bytes;
 }
 //#endregion
 //#region src/json.ts
@@ -18955,11 +19020,15 @@ async function request(app, target, input, signal) {
 */
 async function outcomeOf(response, target, signal) {
 	try {
-		if (response.ok && (target.answersFile || response.headers.get("accept-ranges") === "bytes")) return { file: {
-			name: filenameOf(response.headers.get("content-disposition")),
-			type: response.headers.get("content-type") ?? "",
-			bytes: response.body ?? new Blob([]).stream()
-		} };
+		if (response.ok && (target.answersFile || response.headers.get("accept-ranges") === "bytes")) {
+			const size = lengthOf(response);
+			return { file: {
+				name: filenameOf(response.headers.get("content-disposition")),
+				type: response.headers.get("content-type") ?? "",
+				...size === void 0 ? {} : { size },
+				bytes: response.body ?? new Blob([]).stream()
+			} };
+		}
 		const text = response.body === null ? "" : new TextDecoder().decode(await bytesOf(response.body, signal));
 		if (response.status >= 500) return { failed: /* @__PURE__ */ new Error(`HTTP ${response.status}: ${text}`) };
 		const json = response.headers.get("content-type")?.includes("json") === true;
@@ -18977,6 +19046,19 @@ async function outcomeOf(response, target, signal) {
 	} catch (cause) {
 		return { failed: cause };
 	}
+}
+/**
+* The length a response states for its body: its `Content-Length`, or the
+* total of a `Content-Range` of every byte, which is what Elysia (1.4.30)
+* writes for a `File` or `Bun.file` in place of a `Content-Length`.
+*/
+function lengthOf(response) {
+	const stated = response.headers.get("content-length");
+	if (stated !== null && /^\d+$/.test(stated)) return Number(stated);
+	const range = /^bytes 0-(\d+)\/(\d+)$/.exec(response.headers.get("content-range") ?? "");
+	if (range === null) return void 0;
+	const total = Number(range[2]);
+	return Number(range[1]) + 1 === total ? total : void 0;
 }
 /** A refusal's JSON body as data, or nothing when it does not parse: its text still goes back. */
 function parsedOrNothing(text) {
@@ -19124,6 +19206,7 @@ function fromTrpcRouter(router, options) {
 			if (answer instanceof File) return { file: {
 				name: answer.name,
 				type: answer.type,
+				size: answer.size,
 				bytes: answer.stream()
 			} };
 			if (answer instanceof Blob) return { failed: /* @__PURE__ */ new Error("answered a Blob, which carries no file name; a file answer is a File") };
@@ -19726,11 +19809,8 @@ function runOnce(runner, operation, input, stakes, expects) {
 			outcome: "value",
 			value: outcome.value
 		}) : fail$1(new FailedOnceReached({ cause: /* @__PURE__ */ new Error("declares a file as its output and answered JSON") }));
-		if ("json" in expects) return promise(() => outcome.file.bytes.cancel()).pipe(zipRight(fail$1(new FailedOnceReached({ cause: /* @__PURE__ */ new Error("answered a file, which it does not declare as its output") }))));
-		return tryPromise({
-			try: (signal) => held(outcome.file, expects.fileBytes, signal),
-			catch: (cause) => new FailedOnceReached({ cause })
-		}).pipe(map$1((file) => ({
+		if ("json" in expects) return discarded(outcome.file, "answered a file, which it does not declare as its output");
+		return sized(outcome.file, expects.heldBytes).pipe(map$1((file) => ({
 			outcome: "value",
 			value: file
 		})));
@@ -19751,14 +19831,32 @@ function runOnce(runner, operation, input, stakes, expects) {
 	}));
 }
 /**
-* A file answer's bytes, read until `signal` aborts and no further than
-* `most`: a program that answers more is a failure, since the door holds a
-* file whole before it answers it.
+* `file` with its length. Where the program gave one, the file comes as it
+* came, its bytes unread, at any length, and a given length that is no whole
+* number of bytes is a failure. Where it gave none, the bytes are read whole
+* until the run is given up on, since the door holds such a file to learn its
+* length, and such a file longer than `most` is a failure.
 */
-async function held(file, most, signal) {
-	const bytes = await bytesOf(file.bytes, signal, most);
-	if (bytes === void 0) throw new Error(`answered a file longer than files.maxBytes, ${most} bytes`);
-	return new File([bytes], file.name, { type: file.type });
+function sized(file, most) {
+	const { size } = file;
+	if (size === void 0) return tryPromise({
+		try: (signal) => bytesOf(file.bytes, signal, most),
+		catch: (cause) => new FailedOnceReached({ cause })
+	}).pipe(flatMap$1((bytes) => bytes === void 0 ? fail$1(new FailedOnceReached({ cause: /* @__PURE__ */ new Error(`answered a file without its length, longer than files.maxBytes, ${most} bytes`) })) : succeed$1({
+		name: file.name,
+		type: file.type,
+		size: bytes.length,
+		bytes: new Blob([bytes]).stream()
+	})));
+	if (Number.isSafeInteger(size) && size >= 0) return succeed$1({
+		...file,
+		size
+	});
+	return discarded(file, `answered a file whose size is ${size}, no whole number of bytes`);
+}
+/** A failure for a file the door will not send, its stream cancelled so the program stops making it. */
+function discarded(file, why) {
+	return promise(() => file.bytes.cancel()).pipe(zipRight(fail$1(new FailedOnceReached({ cause: new Error(why) }))));
 }
 function verdict(directory, kind, name, given) {
 	const offered = directory.byName.get(name);
@@ -19987,13 +20085,18 @@ function fileDoor(door) {
 			...personOf(sealed.claims)
 		};
 		if (files.carries === "answers") {
-			const ran = yield* runOnce(runner, operation, given, READ, { fileBytes: door.carriage.maxBytes });
+			const ran = yield* runOnce(runner, operation, given, READ, { heldBytes: door.carriage.maxBytes });
 			yield* door.report({
 				kind: "read",
 				...person,
 				outcome: ran.outcome
 			});
-			return ran.outcome === "value" ? download(ran.value) : answered(ran);
+			if (ran.outcome !== "value") return answered(ran);
+			return download(ran.value, (cause) => runFork(door.report({
+				kind: "failure",
+				operation: operation.name,
+				cause
+			})));
 		}
 		const ran = yield* runOnce(runner, operation, yield* received(request, sealed, given, files), WRITE, { json: true });
 		yield* door.report({
@@ -20184,9 +20287,13 @@ async function sha256(file) {
 	const digest = new Uint8Array(await crypto.subtle.digest("SHA-256", await file.arrayBuffer()));
 	return Array.from(digest, (byte) => byte.toString(16).padStart(2, "0")).join("");
 }
-/** A file a read answered, as a download: whole, as an attachment, never rendered on the host's origin. */
-function download(file) {
-	return new Response(file, { headers: {
+/**
+* A file a read answered, as a download: its bytes as they come, exactly its
+* length of them or a body that fails, which `failed` hears of; as an
+* attachment, never rendered on the host's origin.
+*/
+function download(file, failed) {
+	return new Response(counted(file.bytes, file.size, failed), { headers: {
 		"Content-Type": file.type || "application/octet-stream",
 		"Content-Length": String(file.size),
 		"Content-Disposition": attachment(file.name),
