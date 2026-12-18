@@ -75,10 +75,12 @@ function fileDoorOf(
 
 /**
  * A program's stream: `chunks`, one per pull, then its end, a break, or
- * nothing more ever; `cancelled` opens once it is cancelled.
+ * nothing more ever; `waiting` opens once it waits, and `cancelled` once it
+ * is cancelled.
  */
 function sourceOf(chunks: readonly Uint8Array[], end: "ends" | Error | "waits") {
   const cancelled = Promise.withResolvers<void>();
+  const waiting = Promise.withResolvers<void>();
   let at = 0;
   const stream = new ReadableStream<Uint8Array>({
     async pull(controller) {
@@ -87,13 +89,16 @@ function sourceOf(chunks: readonly Uint8Array[], end: "ends" | Error | "waits") 
       if (chunk !== undefined) controller.enqueue(chunk);
       else if (end === "ends") controller.close();
       else if (end instanceof Error) controller.error(end);
-      else await new Promise<void>(() => {});
+      else {
+        waiting.resolve();
+        await new Promise<void>(() => {});
+      }
     },
     cancel() {
       cancelled.resolve();
     },
   });
-  return { stream, cancelled: cancelled.promise };
+  return { stream, waiting: waiting.promise, cancelled: cancelled.promise };
 }
 
 /** `length` invented bytes, counting from `from`. */
@@ -202,10 +207,11 @@ describe("a file answer's bytes on their way through the door", () => {
     const client = response.body?.getReader();
 
     expect((await client?.read())?.value).toEqual(bytes(4));
-    const waiting = client?.read();
+    const next = client?.read();
+    await source.waiting;
     await client?.cancel();
     await source.cancelled;
-    await waiting;
+    await next;
     await reached(Promise.resolve());
 
     expect(door.events).toEqual([{ kind: "read", ...reader, outcome: "value" }]);

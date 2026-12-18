@@ -486,15 +486,15 @@ async function outcomeOf(
 }
 
 /**
- * The length a response states for its body: its `Content-Length`, or on a
- * 200 the total of a `Content-Range` of every byte, which is what Elysia
- * (1.4.30) writes for a `File` or `Bun.file` in place of a `Content-Length`.
+ * The length a response states for its body: its `Content-Length`, or the
+ * total of a `Content-Range` of every byte, which is what Elysia (1.4.30)
+ * writes for a `File` or `Bun.file` in place of a `Content-Length`.
  */
 function lengthOf(response: Response): number | undefined {
   const stated = response.headers.get("content-length");
   if (stated !== null && /^\d+$/.test(stated)) return Number(stated);
   const range = /^bytes 0-(\d+)\/(\d+)$/.exec(response.headers.get("content-range") ?? "");
-  if (response.status !== 200 || range === null) return undefined;
+  if (range === null) return undefined;
   const total = Number(range[2]);
   return Number(range[1]) + 1 === total ? total : undefined;
 }

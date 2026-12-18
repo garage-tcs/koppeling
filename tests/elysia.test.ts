@@ -585,7 +585,7 @@ test("a route naming a model the app does not have fails the boot, naming the ro
   );
 });
 
-test("a file answer's length is the one its response states: Content-Length, or on a 200 Elysia's Content-Range of every byte", async () => {
+test("a file answer's length is the one its response states: Content-Length, or Elysia's Content-Range of every byte", async () => {
   // The likeliest wrongs read Content-Length alone, which Elysia 1.4.30 never
   // writes for a File, or take a Content-Range's total from a partial answer.
   const bytes = () => new Blob([new Uint8Array([1, 2, 3, 4, 5])]).stream();
