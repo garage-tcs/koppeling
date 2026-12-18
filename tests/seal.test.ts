@@ -7,7 +7,7 @@
 import { expect, test } from "bun:test";
 
 import { check } from "@gokayo43/dev-config/property";
-import { Effect, Either, TestClock, TestContext } from "effect";
+import { Clock, Effect, Either } from "effect";
 import {
   asyncProperty,
   constant,
@@ -31,11 +31,23 @@ import { RESOURCE } from "./support/identity";
 const MINTED = Date.UTC(2026, 11, 16, 9);
 const MINTED_SECONDS = MINTED / 1000;
 
-/** Runs `effect` with the clock at `at`, in milliseconds. */
+/**
+ * A clock stopped at `when`, in milliseconds. A seal reads the time and never
+ * waits, so no case needs the TestClock, whose `setTime` first polls every
+ * fiber across real `setTimeout` turns, which a loaded box stretches.
+ */
+const stoppedAt = (when: number): Clock.Clock => ({
+  [Clock.ClockTypeId]: Clock.ClockTypeId,
+  unsafeCurrentTimeMillis: () => when,
+  currentTimeMillis: Effect.succeed(when),
+  unsafeCurrentTimeNanos: () => BigInt(when) * 1_000_000n,
+  currentTimeNanos: Effect.succeed(BigInt(when) * 1_000_000n),
+  sleep: () => Effect.dieMessage("A seal waits for nothing"),
+});
+
+/** Runs `effect` with the clock at `when`, in milliseconds. */
 const at = <A, E>(when: number, effect: Effect.Effect<A, E>) =>
-  Effect.runPromise(
-    TestClock.setTime(when).pipe(Effect.zipRight(effect), Effect.provide(TestContext.TestContext)),
-  );
+  Effect.runPromise(effect.pipe(Effect.withClock(stoppedAt(when))));
 
 const door = seals({ url: FILES_URL, secret: SECRET }, RESOURCE);
 
