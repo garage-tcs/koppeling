@@ -186,10 +186,11 @@ export interface SizedFile extends AnsweredFile {
 }
 
 /**
- * `file` with its length: as it came where the program gave one, its bytes
- * unread; read whole until the run is given up on where it gave none, no
- * further than `most`, since the door holds such a file to learn its length.
- * A length past `most`, or one that is no whole number of bytes, is a failure.
+ * `file` with its length. Where the program gave one, the file comes as it
+ * came, its bytes unread, at any length, and a given length that is no whole
+ * number of bytes is a failure. Where it gave none, the bytes are read whole
+ * until the run is given up on, since the door holds such a file to learn its
+ * length, and such a file longer than `most` is a failure.
  */
 function sized(file: AnsweredFile, most: number): Effect.Effect<SizedFile, FailedOnceReached> {
   const { size } = file;
@@ -211,12 +212,7 @@ function sized(file: AnsweredFile, most: number): Effect.Effect<SizedFile, Faile
               name: file.name,
               type: file.type,
               size: bytes.length,
-              bytes: new ReadableStream<Uint8Array>({
-                start(controller) {
-                  controller.enqueue(bytes);
-                  controller.close();
-                },
-              }),
+              bytes: new Blob([bytes]).stream(),
             }),
       ),
     );

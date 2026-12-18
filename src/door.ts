@@ -81,8 +81,9 @@ interface OperationRun {
  * What the door tells the host's logger. `read` and `write`: one per run of an
  * operation of that kind; a next page answered from the answer the door kept
  * runs nothing and reports nothing. `failure`: a failure the person was
- * answered with the door's own sentence for; its `operation` is null when the
- * sign-in failed (the key set, `actorFor` or `allows`).
+ * answered with the door's own sentence for, or a download whose body failed
+ * after it began, reported after its `read` event (`value`); its `operation`
+ * is null when the sign-in failed (the key set, `actorFor` or `allows`).
  */
 export type KoppelingEvent =
   | (OperationRun & { readonly kind: "read"; readonly outcome: ReadOutcome })
