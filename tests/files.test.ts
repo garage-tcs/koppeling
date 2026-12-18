@@ -591,7 +591,7 @@ function scenarios<Actor>(program: Program<Actor>) {
       const large = new Uint8Array(MAX_BYTES + 1).map((_, index) => index % 251);
       door.store.saved.set(7000, {
         orderId: 1001,
-        scan: new File([large], "groot.pdf", { type: "application/pdf" }),
+        scan: new File([large], "groot.pdf"),
         photos: [],
       });
       door.store.saved.set(7001, { orderId: 1001, scan: files().scan, photos: [] });
