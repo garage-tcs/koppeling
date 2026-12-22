@@ -18802,12 +18802,12 @@ function fromElysia(app, options) {
 	return catalogue(declared, skipped, ["body"]);
 }
 const routeKey = (route) => `${route.method} ${route.path}`;
-/** The app's routes, in its order, that share a method and path with a route of `instances`. */
+/** The app's routes, in its order, that are a route of `instances`: the same method, path and handler. */
 function handed(app, instances) {
-	const served = new Set(app.routes.map(routeKey));
+	const served = new Map(app.routes.map((route) => [routeKey(route), route.handler]));
 	const wanted = /* @__PURE__ */ new Set();
 	for (const instance of instances) for (const route of instance.routes) {
-		if (!served.has(routeKey(route))) throw new Error(`Elysia route ${route.method} ${route.path}, handed in routes: the app serves no route under that method and path`);
+		if (!served.has(routeKey(route)) || served.get(routeKey(route)) !== route.handler) throw new Error(`Elysia route ${route.method} ${route.path}, handed in routes: the app does not serve it under that method and path`);
 		wanted.add(routeKey(route));
 	}
 	return app.routes.filter((route) => wanted.has(routeKey(route)));

@@ -48,8 +48,9 @@ export interface ElysiaOptions<Actor> {
    * absent. Each of their routes is the app's route of the same method and
    * path, read and run as the app serves it, since the app's own route carries
    * the hooks it adds around an instance. One the app does not serve under
-   * that method and path fails the boot, naming it: an instance used beneath a
-   * prefix records its routes without that prefix (Elysia 1.4.30 and 1.4.31).
+   * that method and path, or serves with another handler, fails the boot,
+   * naming it: an instance used beneath a prefix records its routes without
+   * that prefix (Elysia 1.4.30 and 1.4.31). An empty list offers nothing.
    */
   readonly routes?: readonly AnyElysia[];
 }
@@ -138,15 +139,15 @@ export function fromElysia<Actor>(app: AnyElysia, options: ElysiaOptions<Actor>)
 const routeKey = (route: { readonly method: string; readonly path: string }) =>
   `${route.method} ${route.path}`;
 
-/** The app's routes, in its order, that share a method and path with a route of `instances`. */
+/** The app's routes, in its order, that are a route of `instances`: the same method, path and handler. */
 function handed(app: AnyElysia, instances: readonly AnyElysia[]): AnyElysia["routes"] {
-  const served = new Set(app.routes.map(routeKey));
+  const served = new Map(app.routes.map((route) => [routeKey(route), route.handler]));
   const wanted = new Set<string>();
   for (const instance of instances) {
     for (const route of instance.routes) {
-      if (!served.has(routeKey(route))) {
+      if (!served.has(routeKey(route)) || served.get(routeKey(route)) !== route.handler) {
         throw new Error(
-          `Elysia route ${route.method} ${route.path}, handed in routes: the app serves no route under that method and path`,
+          `Elysia route ${route.method} ${route.path}, handed in routes: the app does not serve it under that method and path`,
         );
       }
       wanted.add(routeKey(route));

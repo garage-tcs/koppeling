@@ -265,17 +265,20 @@ validation error: Invalid arguments for tool find: …"). That is accepted.
   their routes is the app's route of the same method and path, its words,
   schemas and run read from the app's route table, since the app's route
   carries the hooks the app adds around the instance (a guard's query, say)
-  and the instance's own route does not. A route of the app outside them is in
-  no area and not in the boot report, and no path parameter reaches it. A
-  handed route the app does not serve under that method and path fails the
-  boot, naming it. An instance records its own prefix, its groups, its guards
-  and the instances it uses, but not a prefix above where it is used, so an
-  instance used inside a prefixed group or app fails the boot; hand the
-  instance that carries the prefix (measured on Elysia 1.4.30 and 1.4.31).
+  and the instance's own route does not. A route of the app outside them, or a
+  handed one outside the mount, is in no area and not in the boot report, and
+  no path parameter reaches it. An empty list offers nothing. A handed route
+  the app does not serve under that method and path, or serves there with
+  another handler, fails the boot, naming it. An instance records its own
+  prefix, its groups, its guards and the instances it uses, but not a prefix
+  above where it is used, so an instance used inside a prefixed group or app
+  fails the boot; hand the instance that carries the prefix (measured on Elysia
+  1.4.30 and 1.4.31).
 - Skipped and named in the boot report: a subscription, a WebSocket route, and
   a route the program hides from its own documentation (`detail.hide: true`),
   which also takes it out of the API's documentation. A program keeps a route
-  from the door by handing `routes` the instances it offers.
+  from the door by handing `routes` the instances it offers, and a procedure by
+  handing `fromTrpcRouter` a router without it.
 - An operation the program wrote no description for gets one line from the
   words of its name and its input's field names, opening with what it does
   (`Leest`, `Stuurt`, `Vervangt`, `Wijzigt`, `Verwijdert`, `Voert uit`):

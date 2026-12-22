@@ -593,7 +593,7 @@ test("a handed route the app does not serve under its method and path fails the 
   const posting = new Elysia().post("/api/orders", () => 1);
 
   expect(() => fromElysia(app, { credential, mount: "/api", routes: [posting] })).toThrow(
-    "Elysia route POST /api/orders, handed in routes: the app serves no route under that method and path",
+    "Elysia route POST /api/orders, handed in routes: the app does not serve it under that method and path",
   );
   // An instance used beneath a prefix records its routes without it.
   const nested = new Elysia().get("/orders", () => []);
@@ -604,6 +604,14 @@ test("a handed route the app does not serve under its method and path fails the 
       routes: [nested],
     }),
   ).toThrow("Elysia route GET /orders, handed in routes");
+  // Beside another route at that bare path, a match by method and path alone
+  // would offer the other route, which nobody handed.
+  const beside = new Elysia()
+    .get("/orders", () => "not handed")
+    .use(new Elysia({ prefix: "/api" }).use(nested));
+  expect(() => fromElysia(beside, { credential, routes: [nested] })).toThrow(
+    "Elysia route GET /orders, handed in routes",
+  );
 });
 
 test("a response that is an Effect 3 schema, plain or as a Standard Schema, is the output", () => {

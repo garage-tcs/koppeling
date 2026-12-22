@@ -389,7 +389,7 @@ test("a query neither destroys nor repeats anything, a mutation is destructive a
 
 test("a meta.koppeling that is not an object of the door's hints fails the boot, naming the procedure", () => {
   // A misspelled hint the door ignored would leave a write described wrongly
-  // with nothing to say so; false no longer withholds a procedure.
+  // with nothing to say so, and false would seem to keep a write from the door.
   for (const koppeling of [{ destructve: false }, { idempotent: "yes" }, true, "nee", false]) {
     const router = t.router({
       // oxlint-disable-next-line typescript/no-unsafe-argument -- a meta its type forbids, on purpose

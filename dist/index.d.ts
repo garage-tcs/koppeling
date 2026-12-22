@@ -157,8 +157,9 @@ interface ElysiaOptions<Actor> {
    * absent. Each of their routes is the app's route of the same method and
    * path, read and run as the app serves it, since the app's own route carries
    * the hooks it adds around an instance. One the app does not serve under
-   * that method and path fails the boot, naming it: an instance used beneath a
-   * prefix records its routes without that prefix (Elysia 1.4.30 and 1.4.31).
+   * that method and path, or serves with another handler, fails the boot,
+   * naming it: an instance used beneath a prefix records its routes without
+   * that prefix (Elysia 1.4.30 and 1.4.31). An empty list offers nothing.
    */
   readonly routes?: readonly AnyElysia[];
 }
