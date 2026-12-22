@@ -95,16 +95,15 @@ of its own text where it has one and the names of its `###` terms, kept in
 order while they fit within `limit` characters, and a closing line naming the
 sections left out.
 
-A procedure's `meta.koppeling` or a route's `detail.koppeling` is `false`, which
-withholds it from the door, or a `KoppelingMeta`, each field optional and each
-overriding what the door derives:
+A procedure's `meta.koppeling` or a route's `detail.koppeling` is a
+`KoppelingMeta`, each field optional and each overriding what the door derives:
 
 ```ts
 { description?: string; destructive?: boolean; idempotent?: boolean }
 ```
 
 Anything else there fails the boot, naming the operation. A tRPC host adds
-`koppeling?: false | KoppelingMeta` to its meta type; the package declares the
+`koppeling?: KoppelingMeta` to its meta type; the package declares the
 Elysia field.
 
 `log` receives a `KoppelingEvent`, one of:
@@ -247,8 +246,7 @@ validation error: Invalid arguments for tool find: …"). That is accepted.
   `kind` is `read` for a query and `write` for a mutation, a mutation
   destructive and not idempotent, the description is `meta.koppeling.description`
   or `meta.description`, the input is the `.input()` parsers' JSON Schema (`allOf`
-  when there are several), the output is `.output()`'s. A procedure whose
-  `meta.koppeling` is `false` is withheld.
+  when there are several), the output is `.output()`'s.
 - Elysia: the name is the path's segments under the mount, a `:param` by its
   name, then the method (`vehicles.lookup.get`,
   `vehicles.lookup.lookup_id.selection.post`); `kind` is `read` for GET and
@@ -274,12 +272,10 @@ validation error: Invalid arguments for tool find: …"). That is accepted.
   and the instances it uses, but not a prefix above where it is used, so an
   instance used inside a prefixed group or app fails the boot; hand the
   instance that carries the prefix (measured on Elysia 1.4.30 and 1.4.31).
-- Skipped and named in the boot report: a subscription, a WebSocket route, a
-  procedure or route the program withholds from the door (`meta.koppeling:
-  false`, `detail.koppeling: false`; the package declares the Elysia field), and
-  a route the program hides from its own documentation (`detail.hide: true`).
-  Withholding is for what the door must never offer, such as a credential;
-  hiding also takes a route out of the API's documentation.
+- Skipped and named in the boot report: a subscription, a WebSocket route, and
+  a route the program hides from its own documentation (`detail.hide: true`),
+  which also takes it out of the API's documentation. A program keeps a route
+  from the door by handing `routes` the instances it offers.
 - An operation the program wrote no description for gets one line from the
   words of its name and its input's field names, opening with what it does
   (`Leest`, `Stuurt`, `Vervangt`, `Wijzigt`, `Verwijdert`, `Voert uit`):

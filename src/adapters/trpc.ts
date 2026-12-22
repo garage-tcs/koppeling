@@ -37,8 +37,7 @@ function kindOf(type: string): Kind | undefined {
  * The catalogue of a tRPC v11 router: every query and mutation, named by its
  * path. A mutation is destructive and not idempotent, a query neither
  * destroys nor repeats anything, unless `meta.koppeling` says otherwise.
- * Subscriptions and the procedures the program withholds from the door
- * (`meta.koppeling: false`) are skipped and named in the boot report.
+ * Subscriptions are skipped and named in the boot report.
  *
  * A mutation that takes files has `formInput(schema)` as its one input, so
  * its screen and the door send it the same form: the door builds that form
@@ -116,10 +115,6 @@ export function fromTrpcRouter<Router extends AnyTRPCRouter, Actor>(
     }
     const owner = `tRPC procedure "${path}"`;
     const meta = koppelingMeta(definition.koppeling, `${owner}: meta.koppeling`);
-    if (meta === "withheld") {
-      skipped.push({ name: path, reason: "withheld by the program" });
-      continue;
-    }
     const described =
       allOf(definition.inputs.map((parser) => describeSchema(parser, owner, "input"))) ?? NO_INPUT;
     if (kind === "write" && "schema" in described)

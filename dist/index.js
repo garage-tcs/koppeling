@@ -745,15 +745,14 @@ const META_KEYS = /* @__PURE__ */ new Set([
 	"idempotent"
 ]);
 /**
-* A procedure's or route's `koppeling` value: `withheld` for `false`, what it
-* says otherwise. Anything but `false`, nothing or an object of the door's
-* own keys fails the boot, naming `owner`: a misspelled hint the door ignored
-* would describe the operation wrongly with nothing to say so.
+* What a procedure's or route's `koppeling` value says. Anything but nothing
+* or an object of the door's own keys fails the boot, naming `owner`: a
+* misspelled hint the door ignored would describe the operation wrongly with
+* nothing to say so.
 */
 function koppelingMeta(value, owner) {
-	if (value === false) return "withheld";
 	if (value === void 0) return {};
-	const fail = (why) => /* @__PURE__ */ new Error(`${owner} ${why}; it is false, or an object of description (text), destructive and idempotent (true or false)`);
+	const fail = (why) => /* @__PURE__ */ new Error(`${owner} ${why}; it is an object of description (text), destructive and idempotent (true or false)`);
 	if (typeof value !== "object" || value === null || Array.isArray(value)) throw fail(`is ${JSON.stringify(value)}`);
 	const meta = {};
 	for (const [key, given] of Object.entries(value)) {
@@ -18733,10 +18732,9 @@ const ORIGIN = "http://localhost";
 * The catalogue of an Elysia 1.4 app's routes under `mount`: each named by its
 * path's segments and its method, and run through `app.handle` with the
 * actor's credential, so the route's own auth and validation run as for any
-* client; with `routes`, only the routes of those instances. WebSocket routes,
-* the routes the program withholds from the door (`detail.koppeling: false`)
-* and those it hides from its own documentation (`detail.hide`) are skipped
-* and named in the boot report.
+* client; with `routes`, only the routes of those instances. WebSocket routes
+* and those the program hides from its own documentation (`detail.hide`) are
+* skipped and named in the boot report.
 */
 function fromElysia(app, options) {
 	const mount = (options.mount ?? "").replace(/\/+$/, "");
@@ -18759,13 +18757,6 @@ function fromElysia(app, options) {
 		const detail = field(hooks, "detail");
 		const owner = `Elysia route ${route.method} ${route.path}`;
 		const meta = koppelingMeta(field(detail, "koppeling"), `${owner}: detail.koppeling`);
-		if (meta === "withheld") {
-			skipped.push({
-				name,
-				reason: "withheld by the program"
-			});
-			continue;
-		}
 		if (field(detail, "hide") === true) {
 			skipped.push({
 				name,
@@ -19186,8 +19177,7 @@ function kindOf(type) {
 * The catalogue of a tRPC v11 router: every query and mutation, named by its
 * path. A mutation is destructive and not idempotent, a query neither
 * destroys nor repeats anything, unless `meta.koppeling` says otherwise.
-* Subscriptions and the procedures the program withholds from the door
-* (`meta.koppeling: false`) are skipped and named in the boot report.
+* Subscriptions are skipped and named in the boot report.
 *
 * A mutation that takes files has `formInput(schema)` as its one input, so
 * its screen and the door send it the same form: the door builds that form
@@ -19246,13 +19236,6 @@ function fromTrpcRouter(router, options) {
 		}
 		const owner = `tRPC procedure "${path}"`;
 		const meta = koppelingMeta(definition.koppeling, `${owner}: meta.koppeling`);
-		if (meta === "withheld") {
-			skipped.push({
-				name: path,
-				reason: "withheld by the program"
-			});
-			continue;
-		}
 		const described = allOf(definition.inputs.map((parser) => describeSchema(parser, owner, "input"))) ?? NO_INPUT;
 		if (kind === "write" && "schema" in described) formOnly(owner, definition.inputs, described.schema);
 		const omittable = definition.inputs.length === 0 || definition.inputs.every((parser) => acceptsOmitted(parser));

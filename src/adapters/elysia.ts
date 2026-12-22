@@ -27,11 +27,8 @@ import {
 
 declare module "elysia" {
   interface DocumentDecoration {
-    /**
-     * What the route says to the koppeling, over what the door derives; `false`
-     * keeps the route from it, and the door names it in its boot report.
-     */
-    koppeling?: false | KoppelingMeta;
+    /** What the route says to the koppeling, over what the door derives. */
+    koppeling?: KoppelingMeta;
   }
 }
 
@@ -71,10 +68,9 @@ const ORIGIN = "http://localhost";
  * The catalogue of an Elysia 1.4 app's routes under `mount`: each named by its
  * path's segments and its method, and run through `app.handle` with the
  * actor's credential, so the route's own auth and validation run as for any
- * client; with `routes`, only the routes of those instances. WebSocket routes,
- * the routes the program withholds from the door (`detail.koppeling: false`)
- * and those it hides from its own documentation (`detail.hide`) are skipped
- * and named in the boot report.
+ * client; with `routes`, only the routes of those instances. WebSocket routes
+ * and those the program hides from its own documentation (`detail.hide`) are
+ * skipped and named in the boot report.
  */
 export function fromElysia<Actor>(app: AnyElysia, options: ElysiaOptions<Actor>): Catalogue<Actor> {
   const mount = (options.mount ?? "").replace(/\/+$/, "");
@@ -94,10 +90,6 @@ export function fromElysia<Actor>(app: AnyElysia, options: ElysiaOptions<Actor>)
     const detail = field(hooks, "detail");
     const owner = `Elysia route ${route.method} ${route.path}`;
     const meta = koppelingMeta(field(detail, "koppeling"), `${owner}: detail.koppeling`);
-    if (meta === "withheld") {
-      skipped.push({ name, reason: "withheld by the program" });
-      continue;
-    }
     if (field(detail, "hide") === true) {
       skipped.push({ name, reason: "hidden by the program" });
       continue;
