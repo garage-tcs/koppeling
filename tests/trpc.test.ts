@@ -24,7 +24,7 @@ const unaborted = new AbortController().signal;
 
 const t = initTRPC
   .context<object>()
-  .meta<{ description?: string; koppeling?: false | KoppelingMeta }>()
+  .meta<{ description?: string; koppeling?: KoppelingMeta }>()
   .create();
 const MCP_NAME = /^[A-Za-z0-9_.-]{1,128}$/;
 
@@ -190,21 +190,6 @@ test("a router with lazy sub-routers fails the boot rather than offering part of
   });
 
   expect(() => fromTrpcRouter(lazyRouter, { contextFor: () => ({}) })).toThrow("lazy");
-});
-
-test("a procedure the program withholds from the door is skipped and named", () => {
-  const router = t.router({
-    users: t.router({
-      getWithPin: t.procedure.meta({ koppeling: false }).query(() => "0000"),
-      list: t.procedure.query(() => []),
-    }),
-  });
-  const derived = fromTrpcRouter(router, { contextFor: () => ({}) });
-
-  expect(derived.operations.map(({ name }) => name)).toEqual(["users.list"]);
-  expect(derived.skipped).toEqual([
-    { name: "users.getWithPin", reason: "withheld by the program" },
-  ]);
 });
 
 test("a name outside MCP's characters fails the boot", () => {
@@ -389,7 +374,6 @@ test("a query neither destroys nor repeats anything, a mutation is destructive a
       .meta({ koppeling: { destructive: false, idempotent: true } })
       .mutation(() => 1),
     purge: t.procedure.meta({ koppeling: { idempotent: true } }).mutation(() => 1),
-    secret: t.procedure.meta({ koppeling: false }).mutation(() => 1),
   });
   const hints = fromTrpcRouter(router, { contextFor: () => ({}) }).operations.map(
     ({ name, destructive, idempotent }) => [name, destructive, idempotent],
@@ -403,10 +387,10 @@ test("a query neither destroys nor repeats anything, a mutation is destructive a
   ]);
 });
 
-test("a meta.koppeling that is neither false nor an object of the door's hints fails the boot, naming the procedure", () => {
+test("a meta.koppeling that is not an object of the door's hints fails the boot, naming the procedure", () => {
   // A misspelled hint the door ignored would leave a write described wrongly
-  // with nothing to say so.
-  for (const koppeling of [{ destructve: false }, { idempotent: "yes" }, true, "nee"]) {
+  // with nothing to say so, and false would seem to keep a write from the door.
+  for (const koppeling of [{ destructve: false }, { idempotent: "yes" }, true, "nee", false]) {
     const router = t.router({
       // oxlint-disable-next-line typescript/no-unsafe-argument -- a meta its type forbids, on purpose
       ship: t.procedure.meta(Object({ koppeling })).mutation(() => 1),

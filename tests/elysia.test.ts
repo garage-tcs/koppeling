@@ -229,18 +229,17 @@ test("a route's hints follow its method, and detail.koppeling overrides them", (
     ["stock.post", false, false],
     ["stock.put", false, true],
   ]);
-  expect(() =>
-    fromElysia(
-      new Elysia().post("/api/x", () => 1, {
-        // oxlint-disable-next-line typescript/no-unsafe-assignment -- a detail its type forbids, on purpose
-        detail: Object({ koppeling: { hint: 1 } }),
-      }),
-      {
-        credential,
-        mount: "/api",
-      },
-    ),
-  ).toThrow("Elysia route POST /api/x: detail.koppeling");
+  for (const koppeling of [{ hint: 1 }, false]) {
+    expect(() =>
+      fromElysia(
+        new Elysia().post("/api/x", () => 1, {
+          // oxlint-disable-next-line typescript/no-unsafe-assignment -- a detail its type forbids, on purpose
+          detail: Object({ koppeling }),
+        }),
+        { credential, mount: "/api" },
+      ),
+    ).toThrow("Elysia route POST /api/x: detail.koppeling");
+  }
 });
 
 test("a route without a summary gets one line from its path's words and its input's fields; a written one wins", () => {
@@ -409,20 +408,15 @@ test("a path parameter that is empty, '.' or '..' is refused, so a call never re
 
 test("a path parameter equal to a static sibling route's segment is refused, so that route never runs", async () => {
   const ran: string[] = [];
-  const app = new Elysia()
-    .get("/api/v1/orders/:id", ({ params }) => {
-      ran.push(`order ${params.id}`);
-      return params.id;
-    })
-    .get(
-      "/api/v1/orders/export",
-      () => {
-        ran.push("export");
-        return "every order";
-      },
-      { detail: { koppeling: false } },
-    );
-  const [order] = fromElysia(app, { credential, mount: "/api/v1" }).operations;
+  const orders = new Elysia().get("/api/v1/orders/:id", ({ params }) => {
+    ran.push(`order ${params.id}`);
+    return params.id;
+  });
+  const app = new Elysia().use(orders).get("/api/v1/orders/export", () => {
+    ran.push("export");
+    return "every order";
+  });
+  const [order] = fromElysia(app, { credential, mount: "/api/v1", routes: [orders] }).operations;
 
   expect(order?.name).toBe("orders.id.get");
   expect(await order?.run(apiCaller, { params: { id: "export" } }, unaborted)).toHaveProperty(
@@ -438,9 +432,10 @@ test("a path parameter equal to a static sibling route's segment is refused, so 
 });
 
 /**
- * An app where `GET`/`HEAD /api/v1/orders/:id` and `GET /api/v1/orders/:id/lines/:line`
- * sit beside siblings Elysia's router prefers for some values; every handler
- * answers its own name, so the app itself says which route a path reaches.
+ * An app where `GET`/`HEAD /api/v1/orders/:id` and `GET /api/v1/orders/:id/lines/:line`,
+ * the routes of `orders`, sit beside siblings Elysia's router prefers for some
+ * values; every handler answers its own name, so the app itself says which
+ * route a path reaches.
  */
 function siblingApp() {
   const ran: string[] = [];
@@ -448,15 +443,17 @@ function siblingApp() {
     ran.push(route);
     return route;
   };
-  const app = new Elysia()
+  const orders = new Elysia()
     .get("/api/v1/orders/:id", answer("order"))
     .head("/api/v1/orders/:id", answer("order head"))
-    .get("/api/v1/orders/:id/lines/:line", answer("line"))
-    .get("/api/v1/orders/export/:format?", answer("export"), { detail: { koppeling: false } })
-    .get("/api/v1/orders/files/*", answer("files"), { detail: { koppeling: false } })
-    .get("/api/v1/orders/a b", answer("spaced"), { detail: { koppeling: false } })
+    .get("/api/v1/orders/:id/lines/:line", answer("line"));
+  const app = new Elysia()
+    .use(orders)
+    .get("/api/v1/orders/export/:format?", answer("export"))
+    .get("/api/v1/orders/files/*", answer("files"))
+    .get("/api/v1/orders/a b", answer("spaced"))
     .get("/api/v1/orders/report", answer("report"), { detail: { hide: true } });
-  return { app, ran };
+  return { app, orders, ran };
 }
 
 /** What Elysia itself runs for a request, by the handler's own name. */
@@ -467,9 +464,12 @@ async function reachedBy(app: AnyElysia, method: string, path: string, ran: stri
 }
 
 test("a path parameter that would reach another route, by Elysia's own router, is refused", async () => {
-  const { app, ran } = siblingApp();
+  const { app, orders: handed, ran } = siblingApp();
   const byName = new Map(
-    fromElysia(app, { credential, mount: "/api/v1" }).operations.map((op) => [op.name, op]),
+    fromElysia(app, { credential, mount: "/api/v1", routes: [handed] }).operations.map((op) => [
+      op.name,
+      op,
+    ]),
   );
   const run = async (name: string, params: { readonly [key: string]: string }) => {
     ran.length = 0;
@@ -519,11 +519,12 @@ test("an app built with aot: false is checked against the router it routes with"
     ran.push(route);
     return route;
   };
+  const orders = new Elysia({ aot: false }).get("/api/v1/orders/:id", answer("order"));
   const app = new Elysia({ aot: false })
-    .get("/api/v1/orders/:id", answer("order"))
-    .get("/api/v1/orders/export/:format?", answer("export"), { detail: { koppeling: false } })
-    .get("/api/v1/orders/a b", answer("spaced"), { detail: { koppeling: false } });
-  const [order] = fromElysia(app, { credential, mount: "/api/v1" }).operations;
+    .use(orders)
+    .get("/api/v1/orders/export/:format?", answer("export"))
+    .get("/api/v1/orders/a b", answer("spaced"));
+  const [order] = fromElysia(app, { credential, mount: "/api/v1", routes: [orders] }).operations;
 
   expect(order?.name).toBe("orders.id.get");
   for (const id of ["export", "a b"]) {
@@ -548,18 +549,69 @@ test("a parameterised route the door cannot find in Elysia's router fails the bo
   );
 });
 
-test("a route the program withholds from the door is skipped and named, apart from hidden ones", () => {
-  const app = new Elysia({ prefix: "/api" })
-    .post("/tokens", () => 1, { detail: { koppeling: false } })
-    .get("/docs", () => 1, { detail: { hide: true } })
-    .get("/stock", () => 1);
-  const derived = fromElysia(app, { credential, mount: "/api" });
+test("with routes, the door offers the handed instances' routes alone, each read and run as the app serves it", async () => {
+  // The likeliest wrongs offer the whole app, name the app's other routes as
+  // skipped, or read and run the instance's own route, which lacks the query
+  // the app's guard around it requires (Elysia 1.4.30 and 1.4.31).
+  const shelves = new Elysia().get("/shelves", () => []);
+  const stock = new Elysia({ prefix: "/api/stock" })
+    .get("/levels", ({ query }) => query, { detail: { summary: "Voorraad per plank" } })
+    .group("/counts", (counts) =>
+      counts.guard({ query: t.Object({ by: t.String() }) }, (open) => open.get("/open", () => [])),
+    )
+    .use(shelves)
+    .get("/report", () => 1, { detail: { hide: true } })
+    .ws("/live", { message: () => undefined });
+  const app = new Elysia()
+    .get("/api/tokens", () => "geheim")
+    .guard({ query: t.Object({ shelf: t.String() }) }, (guarded) => guarded.use(stock))
+    .get("/api/notes/:id", () => 1);
+  const derived = fromElysia(app, { credential, mount: "/api", routes: [stock] });
+  const levels = derived.operations.find(({ name }) => name === "stock.levels.get");
 
-  expect(derived.operations.map(({ name }) => name)).toEqual(["stock.get"]);
-  expect(derived.skipped).toEqual([
-    { name: "docs.get", reason: "hidden by the program" },
-    { name: "tokens.post", reason: "withheld by the program" },
+  expect(derived.operations.map(({ name }) => name)).toEqual([
+    "stock.counts.open.get",
+    "stock.levels.get",
+    "stock.shelves.get",
   ]);
+  expect(derived.skipped).toEqual([
+    { name: "stock.live.ws", reason: "a WebSocket route, which the door does not serve" },
+    { name: "stock.report.get", reason: "hidden by the program" },
+  ]);
+  expect(levels?.description).toBe("Voorraad per plank");
+  expect(levels?.input).toMatchObject({ properties: { query: { required: ["shelf"] } } });
+  expect(await levels?.run(apiCaller, { query: {} }, unaborted)).toHaveProperty("refusal");
+  expect(await levels?.run(apiCaller, { query: { shelf: "B4" } }, unaborted)).toEqual({
+    value: { shelf: "B4" },
+  });
+});
+
+test("a handed route the app does not serve under its method and path fails the boot, naming it", () => {
+  // The likeliest wrongs drop such a route without a word, or match it by its
+  // path alone.
+  const app = new Elysia().get("/api/orders", () => []);
+  const posting = new Elysia().post("/api/orders", () => 1);
+
+  expect(() => fromElysia(app, { credential, mount: "/api", routes: [posting] })).toThrow(
+    "Elysia route POST /api/orders, handed in routes: the app does not serve it under that method and path",
+  );
+  // An instance used beneath a prefix records its routes without it.
+  const nested = new Elysia().get("/orders", () => []);
+  expect(() =>
+    fromElysia(new Elysia({ prefix: "/api" }).use(nested), {
+      credential,
+      mount: "/api",
+      routes: [nested],
+    }),
+  ).toThrow("Elysia route GET /orders, handed in routes");
+  // Beside another route at that bare path, a match by method and path alone
+  // would offer the other route, which nobody handed.
+  const beside = new Elysia()
+    .get("/orders", () => "not handed")
+    .use(new Elysia({ prefix: "/api" }).use(nested));
+  expect(() => fromElysia(beside, { credential, routes: [nested] })).toThrow(
+    "Elysia route GET /orders, handed in routes",
+  );
 });
 
 test("a response that is an Effect 3 schema, plain or as a Standard Schema, is the output", () => {

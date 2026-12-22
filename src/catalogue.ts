@@ -77,8 +77,7 @@ export type Declared<Actor> = Omit<Operation<Actor>, "input" | "output" | "files
 /**
  * What a program may say to the door about one operation, as a tRPC
  * procedure's `meta.koppeling` or an Elysia route's `detail.koppeling`, each
- * overriding what the door would derive; `false` there withholds the
- * operation instead.
+ * overriding what the door would derive.
  */
 export interface KoppelingMeta {
   readonly description?: string;
@@ -89,21 +88,20 @@ export interface KoppelingMeta {
 const META_KEYS = new Set(["description", "destructive", "idempotent"]);
 
 /**
- * A procedure's or route's `koppeling` value: `withheld` for `false`, what it
- * says otherwise. Anything but `false`, nothing or an object of the door's
- * own keys fails the boot, naming `owner`: a misspelled hint the door ignored
- * would describe the operation wrongly with nothing to say so.
+ * What a procedure's or route's `koppeling` value says. Anything but nothing
+ * or an object of the door's own keys fails the boot, naming `owner`: a
+ * misspelled hint the door ignored would describe the operation wrongly with
+ * nothing to say so.
  */
 export function koppelingMeta(
   // oxlint-disable-next-line anti-slop/no-unknown-parameters -- the program's own meta, whatever it wrote there
   value: unknown,
   owner: string,
-): "withheld" | KoppelingMeta {
-  if (value === false) return "withheld";
+): KoppelingMeta {
   if (value === undefined) return {};
   const fail = (why: string) =>
     new Error(
-      `${owner} ${why}; it is false, or an object of description (text), destructive and idempotent (true or false)`,
+      `${owner} ${why}; it is an object of description (text), destructive and idempotent (true or false)`,
     );
   if (typeof value !== "object" || value === null || Array.isArray(value)) {
     throw fail(`is ${JSON.stringify(value)}`);

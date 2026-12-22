@@ -27,11 +27,8 @@ import {
 
 declare module "elysia" {
   interface DocumentDecoration {
-    /**
-     * What the route says to the koppeling, over what the door derives; `false`
-     * keeps the route from it, and the door names it in its boot report.
-     */
-    koppeling?: false | KoppelingMeta;
+    /** What the route says to the koppeling, over what the door derives. */
+    koppeling?: KoppelingMeta;
   }
 }
 
@@ -46,6 +43,16 @@ export interface ElysiaOptions<Actor> {
    * operation's name does not change.
    */
   readonly area?: (segments: readonly string[]) => string;
+  /**
+   * The instances whose routes the door offers; every route of the app when
+   * absent. Each of their routes is the app's route of the same method and
+   * path, read and run as the app serves it, since the app's own route carries
+   * the hooks it adds around an instance. One the app does not serve under
+   * that method and path, or serves with another handler, fails the boot,
+   * naming it: an instance used beneath a prefix records its routes without
+   * that prefix (Elysia 1.4.30 and 1.4.31). An empty list offers nothing.
+   */
+  readonly routes?: readonly AnyElysia[];
 }
 
 type Part = "params" | "query" | "body";
@@ -62,15 +69,16 @@ const ORIGIN = "http://localhost";
  * The catalogue of an Elysia 1.4 app's routes under `mount`: each named by its
  * path's segments and its method, and run through `app.handle` with the
  * actor's credential, so the route's own auth and validation run as for any
- * client. WebSocket routes, the routes the program withholds from the door
- * (`detail.koppeling: false`) and those it hides from its own documentation
- * (`detail.hide`) are skipped and named in the boot report.
+ * client; with `routes`, only the routes of those instances. WebSocket routes
+ * and those the program hides from its own documentation (`detail.hide`) are
+ * skipped and named in the boot report.
  */
 export function fromElysia<Actor>(app: AnyElysia, options: ElysiaOptions<Actor>): Catalogue<Actor> {
   const mount = (options.mount ?? "").replace(/\/+$/, "");
   const declared: Declared<Actor>[] = [];
   const skipped: Note[] = [];
-  for (const route of app.routes) {
+  const offered = options.routes === undefined ? app.routes : handed(app, options.routes);
+  for (const route of offered) {
     if (!route.path.startsWith(`${mount}/`)) continue;
     const segments = route.path.slice(mount.length).split("/").filter(Boolean);
     const named = segments.map(nameSegment);
@@ -83,10 +91,6 @@ export function fromElysia<Actor>(app: AnyElysia, options: ElysiaOptions<Actor>)
     const detail = field(hooks, "detail");
     const owner = `Elysia route ${route.method} ${route.path}`;
     const meta = koppelingMeta(field(detail, "koppeling"), `${owner}: detail.koppeling`);
-    if (meta === "withheld") {
-      skipped.push({ name, reason: "withheld by the program" });
-      continue;
-    }
     if (field(detail, "hide") === true) {
       skipped.push({ name, reason: "hidden by the program" });
       continue;
@@ -130,6 +134,26 @@ export function fromElysia<Actor>(app: AnyElysia, options: ElysiaOptions<Actor>)
     });
   }
   return catalogue(declared, skipped, ["body"]);
+}
+
+const routeKey = (route: { readonly method: string; readonly path: string }) =>
+  `${route.method} ${route.path}`;
+
+/** The app's routes, in its order, that are a route of `instances`: the same method, path and handler. */
+function handed(app: AnyElysia, instances: readonly AnyElysia[]): AnyElysia["routes"] {
+  const served = new Map(app.routes.map((route) => [routeKey(route), route.handler]));
+  const wanted = new Set<string>();
+  for (const instance of instances) {
+    for (const route of instance.routes) {
+      if (!served.has(routeKey(route)) || served.get(routeKey(route)) !== route.handler) {
+        throw new Error(
+          `Elysia route ${route.method} ${route.path}, handed in routes: the app does not serve it under that method and path`,
+        );
+      }
+      wanted.add(routeKey(route));
+    }
+  }
+  return app.routes.filter((route) => wanted.has(routeKey(route)));
 }
 
 /**
