@@ -562,6 +562,63 @@ test("a route the program withholds from the door is skipped and named, apart fr
   ]);
 });
 
+test("with routes, the door offers the handed instances' routes alone, each read and run as the app serves it", async () => {
+  // The likeliest wrongs offer the whole app, name the app's other routes as
+  // skipped, or read and run the instance's own route, which lacks the query
+  // the app's guard around it requires (Elysia 1.4.30 and 1.4.31).
+  const shelves = new Elysia().get("/shelves", () => []);
+  const stock = new Elysia({ prefix: "/api/stock" })
+    .get("/levels", ({ query }) => query, { detail: { summary: "Voorraad per plank" } })
+    .group("/counts", (counts) =>
+      counts.guard({ query: t.Object({ by: t.String() }) }, (open) => open.get("/open", () => [])),
+    )
+    .use(shelves)
+    .get("/report", () => 1, { detail: { hide: true } })
+    .ws("/live", { message: () => undefined });
+  const app = new Elysia()
+    .get("/api/tokens", () => "geheim")
+    .guard({ query: t.Object({ shelf: t.String() }) }, (guarded) => guarded.use(stock))
+    .get("/api/notes/:id", () => 1);
+  const derived = fromElysia(app, { credential, mount: "/api", routes: [stock] });
+  const levels = derived.operations.find(({ name }) => name === "stock.levels.get");
+
+  expect(derived.operations.map(({ name }) => name)).toEqual([
+    "stock.counts.open.get",
+    "stock.levels.get",
+    "stock.shelves.get",
+  ]);
+  expect(derived.skipped).toEqual([
+    { name: "stock.live.ws", reason: "a WebSocket route, which the door does not serve" },
+    { name: "stock.report.get", reason: "hidden by the program" },
+  ]);
+  expect(levels?.description).toBe("Voorraad per plank");
+  expect(levels?.input).toMatchObject({ properties: { query: { required: ["shelf"] } } });
+  expect(await levels?.run(apiCaller, { query: {} }, unaborted)).toHaveProperty("refusal");
+  expect(await levels?.run(apiCaller, { query: { shelf: "B4" } }, unaborted)).toEqual({
+    value: { shelf: "B4" },
+  });
+});
+
+test("a handed route the app does not serve under its method and path fails the boot, naming it", () => {
+  // The likeliest wrongs drop such a route without a word, or match it by its
+  // path alone.
+  const app = new Elysia().get("/api/orders", () => []);
+  const posting = new Elysia().post("/api/orders", () => 1);
+
+  expect(() => fromElysia(app, { credential, mount: "/api", routes: [posting] })).toThrow(
+    "Elysia route POST /api/orders, handed in routes: the app serves no route under that method and path",
+  );
+  // An instance used beneath a prefix records its routes without it.
+  const nested = new Elysia().get("/orders", () => []);
+  expect(() =>
+    fromElysia(new Elysia({ prefix: "/api" }).use(nested), {
+      credential,
+      mount: "/api",
+      routes: [nested],
+    }),
+  ).toThrow("Elysia route GET /orders, handed in routes");
+});
+
 test("a response that is an Effect 3 schema, plain or as a Standard Schema, is the output", () => {
   const Item = Schema.Struct({ id: Schema.Number });
   const app = new Elysia({ prefix: "/api" })

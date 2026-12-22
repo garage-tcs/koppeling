@@ -18733,15 +18733,17 @@ const ORIGIN = "http://localhost";
 * The catalogue of an Elysia 1.4 app's routes under `mount`: each named by its
 * path's segments and its method, and run through `app.handle` with the
 * actor's credential, so the route's own auth and validation run as for any
-* client. WebSocket routes, the routes the program withholds from the door
-* (`detail.koppeling: false`) and those it hides from its own documentation
-* (`detail.hide`) are skipped and named in the boot report.
+* client; with `routes`, only the routes of those instances. WebSocket routes,
+* the routes the program withholds from the door (`detail.koppeling: false`)
+* and those it hides from its own documentation (`detail.hide`) are skipped
+* and named in the boot report.
 */
 function fromElysia(app, options) {
 	const mount = (options.mount ?? "").replace(/\/+$/, "");
 	const declared = [];
 	const skipped = [];
-	for (const route of app.routes) {
+	const offered = options.routes === void 0 ? app.routes : handed(app, options.routes);
+	for (const route of offered) {
 		if (!route.path.startsWith(`${mount}/`)) continue;
 		const segments = route.path.slice(mount.length).split("/").filter(Boolean);
 		const named = segments.map(nameSegment);
@@ -18807,6 +18809,17 @@ function fromElysia(app, options) {
 		});
 	}
 	return catalogue(declared, skipped, ["body"]);
+}
+const routeKey = (route) => `${route.method} ${route.path}`;
+/** The app's routes, in its order, that share a method and path with a route of `instances`. */
+function handed(app, instances) {
+	const served = new Set(app.routes.map(routeKey));
+	const wanted = /* @__PURE__ */ new Set();
+	for (const instance of instances) for (const route of instance.routes) {
+		if (!served.has(routeKey(route))) throw new Error(`Elysia route ${route.method} ${route.path}, handed in routes: the app serves no route under that method and path`);
+		wanted.add(routeKey(route));
+	}
+	return app.routes.filter((route) => wanted.has(routeKey(route)));
 }
 /**
 * What a method says about a route, the HTTP way: GET and HEAD change

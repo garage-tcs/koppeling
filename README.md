@@ -38,6 +38,7 @@ const catalogue = fromElysia(app, {
   credential: (actor) => ({ authorization: `Bearer ${actor.apiKey}` }), // headers the app's own auth accepts
   mount: "/api/v1", // optional; the whole app when absent
   area: (segments) => segments[0], // optional; groups operations into areas, names unchanged
+  routes: [ordersGroup, stockGroup], // optional; only these instances' routes, each as the app serves it
 });
 
 const door = koppeling({
@@ -262,6 +263,17 @@ validation error: Invalid arguments for tool find: …"). That is accepted.
   lowest 2xx, else none. The area is the name's first segment, or what the
   `area` option answers for the name's segments (the path under the mount, a
   `:param` by its name), held to the same characters as a name.
+- Elysia's `routes` names the instances whose routes the door offers. Each of
+  their routes is the app's route of the same method and path, its words,
+  schemas and run read from the app's route table, since the app's route
+  carries the hooks the app adds around the instance (a guard's query, say)
+  and the instance's own route does not. A route of the app outside them is in
+  no area and not in the boot report, and no path parameter reaches it. A
+  handed route the app does not serve under that method and path fails the
+  boot, naming it. An instance records its own prefix, its groups, its guards
+  and the instances it uses, but not a prefix above where it is used, so an
+  instance used inside a prefixed group or app fails the boot; hand the
+  instance that carries the prefix (measured on Elysia 1.4.30 and 1.4.31).
 - Skipped and named in the boot report: a subscription, a WebSocket route, a
   procedure or route the program withholds from the door (`meta.koppeling:
   false`, `detail.koppeling: false`; the package declares the Elysia field), and

@@ -156,14 +156,24 @@ interface ElysiaOptions<Actor> {
    * operation's name does not change.
    */
   readonly area?: (segments: readonly string[]) => string;
+  /**
+   * The instances whose routes the door offers; every route of the app when
+   * absent. Each of their routes is the app's route of the same method and
+   * path, read and run as the app serves it, since the app's own route carries
+   * the hooks it adds around an instance. One the app does not serve under
+   * that method and path fails the boot, naming it: an instance used beneath a
+   * prefix records its routes without that prefix (Elysia 1.4.30 and 1.4.31).
+   */
+  readonly routes?: readonly AnyElysia[];
 }
 /**
  * The catalogue of an Elysia 1.4 app's routes under `mount`: each named by its
  * path's segments and its method, and run through `app.handle` with the
  * actor's credential, so the route's own auth and validation run as for any
- * client. WebSocket routes, the routes the program withholds from the door
- * (`detail.koppeling: false`) and those it hides from its own documentation
- * (`detail.hide`) are skipped and named in the boot report.
+ * client; with `routes`, only the routes of those instances. WebSocket routes,
+ * the routes the program withholds from the door (`detail.koppeling: false`)
+ * and those it hides from its own documentation (`detail.hide`) are skipped
+ * and named in the boot report.
  */
 export declare function fromElysia<Actor>(app: AnyElysia, options: ElysiaOptions<Actor>): Catalogue<Actor>;
 //#endregion
