@@ -311,7 +311,9 @@ async function sha256(file: File): Promise<string> {
 /**
  * A file a read answered, as a download: its bytes as they come, exactly its
  * length of them or a body that fails, which `failed` hears of; as an
- * attachment, never rendered on the host's origin.
+ * attachment, never rendered on the host's origin. `no-transform` because
+ * Cloudflare otherwise rewrites the e-mail addresses an HTML file shows to
+ * "[email protected]", which only its own script on its own site turns back.
  */
 function download(file: SizedFile, failed: (cause: unknown) => void): Response {
   return new Response(counted(file.bytes, file.size, failed), {
@@ -321,7 +323,7 @@ function download(file: SizedFile, failed: (cause: unknown) => void): Response {
       "Content-Disposition": attachment(file.name),
       "X-Content-Type-Options": "nosniff",
       "Content-Security-Policy": "sandbox",
-      "Cache-Control": "no-store",
+      "Cache-Control": "no-store, no-transform",
     },
   });
 }

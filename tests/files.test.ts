@@ -156,6 +156,7 @@ function scenarios<Actor>(program: Program<Actor>) {
         "content-disposition": `attachment; filename="pakbon 1002 _kopie_.pdf"; filename*=UTF-8''pakbon%201002%20%22kopie%22.pdf`,
         "x-content-type-options": "nosniff",
         "content-security-policy": "sandbox",
+        "cache-control": "no-store, no-transform",
       });
       expect(second.status).toBe(200);
       expect(door.store.reached).toHaveLength(2);
