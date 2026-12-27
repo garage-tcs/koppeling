@@ -465,8 +465,8 @@ travel:
    `Content-Length`, `Content-Disposition: attachment` with the name (RFC 6266,
    with a UTF-8 `filename*` where the name is more than plain ASCII),
    `X-Content-Type-Options: nosniff`, `Content-Security-Policy: sandbox` and
-   `Cache-Control: no-store`. A file answer skips paging. There is no `Range`
-   and no `HEAD`.
+   `Cache-Control: no-store, no-transform`, so no proxy on the way changes the
+   file. A file answer skips paging. There is no `Range` and no `HEAD`.
 
 The 60-second limit covers the run until the program answered, and for a file
 without its length the reading of its bytes as well; sending has no limit. The
