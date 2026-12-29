@@ -34,7 +34,7 @@
   "devDependencies": {
     "@commitlint/cli": "21.2.3",
     "@commitlint/config-conventional": "21.2.3",
-    "@gokayo43/dev-config": "github:gokayo43/dev-config#2e76d6917e9ac21762047d827819aa6d9da0a8f9",
+    "@gokayo43/dev-config": "github:gokayo43/dev-config#c230d8cfb973da7f1084ecbe2b565125e4b03fe7",
     "@modelcontextprotocol/client": "2.3.1",
     "@sinclair/typebox": "0.34.52",
     "@trpc/server": "11.19.0",

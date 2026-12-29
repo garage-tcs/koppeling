@@ -14,7 +14,7 @@ concurrency:
 
 jobs:
   check:
-    uses: gokayo43/dev-config/.github/workflows/check.yml@2e76d6917e9ac21762047d827819aa6d9da0a8f9 # v0.82.1
+    uses: gokayo43/dev-config/.github/workflows/check.yml@c230d8cfb973da7f1084ecbe2b565125e4b03fe7 # v0.82.3
     with:
       # No `build: true`, deliberately: dist/ is committed, and the suite's
       # freshness case compares it with a build of its own. A build before the
